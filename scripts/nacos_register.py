@@ -100,6 +100,13 @@ THRESHOLDS = {
     "br-14-velocity-1h-count": "10",
     "br-14-velocity-24h-count": "50",
     "br-14-velocity-bonus": "30",
+    # 独立评估补强（2026-08）：大额/收款方集中信号热值（scripts/independent_eval.py 实证）
+    "br-large-amount-p95-ratio": "3",
+    "br-large-amount-cold-min": "50000",
+    "br-large-amount-bonus": "20",
+    "br-payee-conc-count": "5",
+    "br-payee-conc-amount": "1000",
+    "br-payee-conc-bonus": "20",
 }
 
 

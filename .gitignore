@@ -41,3 +41,4 @@ services/web-api/pf*_done.txt
 services/web-api/pf*_out.tmp
 services/web-api/pf*_err.tmp
 services/web-api/pytest_files_done.txt
+db/dataset/*.txt

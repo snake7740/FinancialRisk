@@ -10,6 +10,7 @@ from typing import Any
 
 from app.skills.aggregation import (
     BASELINE_ALPHA, BASELINE_DEV_BONUS, BASELINE_DEV_RATIO, BASELINE_MIN_TX,
+    BASELINE_RECENT_MIN,
     baseline_bonus, baseline_deviation, compute_baseline, ewma,
     match_fund_loop, match_night_burst, match_rapid_inout, percentile,
     temporal_bonus,
@@ -60,11 +61,15 @@ def test_baseline_deviation_cold_start_none():
 
 def test_baseline_deviation_ratio_and_bonus():
     base = {"tx_count": 30, "ewma_amount": 100.0}
-    dev = baseline_deviation(base, [_tx(800.0, NOW)])                  # 笔均 8 倍
+    # 独立评估补强：近期窗口须 ≥BASELINE_RECENT_MIN 笔（单笔大额不再触发偏离，防误报）
+    txs = [_tx(800.0, NOW - timedelta(minutes=i)) for i in range(BASELINE_RECENT_MIN)]
+    dev = baseline_deviation(base, txs)                                # 笔均 8 倍
     assert dev is not None and abs(dev - 8.0) < 1e-9
     assert baseline_bonus(dev) == BASELINE_DEV_BONUS                   # SC-12：≥3 倍入中通道
     assert baseline_bonus(BASELINE_DEV_RATIO - 0.01) == 0
     assert baseline_bonus(None) == 0                                   # 双轨：缺失不加分不阻断
+    # 新门槛语义固化：近期窗口样本不足 → None（不加分、回退全局阈值双轨）
+    assert baseline_deviation(base, [_tx(800.0, NOW)]) is None
 
 
 # ---------- B2 三时序模式（BA-BR-17） ----------

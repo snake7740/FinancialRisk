@@ -45,7 +45,23 @@ HIGH_FREQ_COUNT = 3  # BA-BR-05：窗口内 ≥3 次追加高频异常信号（�
 AUTO_SCORE_MAX = 40  # BA-BR-01：风险分 <40 可自动处置
 AUTO_AMOUNT_MAX = 5000  # BA-BR-01：单笔涉案 <5000 元可自动处置
 BLACK_FLAG_SCORE = 75  # BA-BR-04：黑名单主体立案即高风险（≥BA-BR-02 审批线 70，SC-04）
+EXPLICIT_RISK_MIN = 70      # 立案高严重度线（对齐 BA-BR-02 审批线，独立评估补强）
+# 显式欺诈来源：案件因明确欺诈/交易异常而立案（AlertIn.source_type 枚举），
+# 不得因聚合零信号被降噪自动关闭（单笔欺诈盲区修复，Sparkov 实证）
+HIGH_RISK_SOURCE_TYPES = ("fraud_ticket", "tx_anomaly")
 EXTERNAL_SOURCES = ("credit", "sentiment", "complaint")
+# 独立评估补强（2026-08，闭合环修复）：检测内核原只识别 velocity，补大额与收款方集中信号
+LARGE_AMOUNT_P95_RATIO = 3.0     # 单笔 ≥ 自身基线 p95×3 视为偏离大额（相对基线优先，跨分布可用）
+# PaySim 实证（独立评估 2026-08）：绝对下限 2000 在资金移动分布上 92.8% 触发（Lift 0.99x ≈ 随机）
+# → 大额判定改为「相对基线优先、绝对下限仅作冷启动高安全网」
+LARGE_AMOUNT_COLD_MIN = 50000    # 冷启动（无基线/p95=0）绝对异常下限：单笔 ≥5 万方视为确定性异常
+PAYEE_CONC_COUNT_MIN = 5         # 24h 内同收款方 ≥5 笔视为集中（br-payee-conc-count 可热配）
+PAYEE_CONC_AMOUNT_MIN = 1000.0   # 集中收款合计下限（防小额凑数）
+BASELINE_RECENT_MIN = 3          # 基线偏离近期窗口最小样本（修复单笔大额误报，独立评估发现）
+# tx 证据加分（独立评估：单 tx 信号权重 0.4 封顶 40 分、低于自动放行线 40 →
+# 无 velocity_bonus 兜底的大额/收款方集中证据会被自动放行，属真实漏检）
+LARGE_AMOUNT_BONUS = 20       # 单笔大额证据加分（br-large-amount-bonus 可热配）
+PAYEE_CONC_BONUS = 20         # 收款方集中证据加分（br-payee-conc-bonus 可热配）
 
 # ---------- A1 自适应基线（BA-BR-15）/ B2 时序三模式（BA-BR-17，docs/14 US-E8） ----------
 BASELINE_ALPHA = 0.3          # EWMA 平滑系数（纯 Python，无新组件，14 §1.4）
@@ -62,6 +78,14 @@ ZERO_VELOCITY = {
     "velocity_1h": {"count": 0, "amount": 0.0},
     "velocity_24h": {"count": 0, "amount": 0.0},
 }
+
+
+def explicit_fraud_alert(seed_score: int, source_type: str) -> bool:
+    """单笔欺诈盲区修复（独立评估 Sparkov 实证：2077 客户零告警、显式欺诈告警被 noise 自动关闭）：
+    显式欺诈来源（fraud_ticket/tx_anomaly）或立案高严重度（≥EXPLICIT_RISK_MIN）
+    的告警不得降噪自动关闭——fail-closed：被显式声明的风险必须转人工调查。
+    与 docs/01 澄清不冲突：seed 分不参与 BR-01/02 门控判定，本规则只禁止自动关闭。"""
+    return source_type in HIGH_RISK_SOURCE_TYPES or seed_score >= EXPLICIT_RISK_MIN
 
 
 class AggregationStateError(Exception):
@@ -113,6 +137,8 @@ def baseline_deviation(baseline: dict[str, Any] | None, txs: list[dict[str, Any]
     if not baseline or not txs:
         return None
     if (baseline.get("tx_count") or 0) < BASELINE_MIN_TX:
+        return None
+    if len(txs) < BASELINE_RECENT_MIN:  # 独立评估发现：近期窗口单笔即可触发偏离 → 加最小样本门槛
         return None
     ew = float(baseline.get("ewma_amount") or 0)
     if ew <= 0:
@@ -221,6 +247,18 @@ def velocity_bonus(
     return 0
 
 
+def large_amount_bonus(signals: list[dict], value: int = LARGE_AMOUNT_BONUS) -> int:
+    """单笔大额证据加分（盗卡/盗用特征；独立评估补强，修复纯 tx 证据封顶 40 分漏检）"""
+    return value if any(
+        s.get("type") == "large_amount_burst" for s in signals) else 0
+
+
+def payee_conc_bonus(signals: list[dict], value: int = PAYEE_CONC_BONUS) -> int:
+    """收款方集中证据加分（团伙集中收款特征；独立评估补强，同上）"""
+    return value if any(
+        s.get("type") == "payee_concentration" for s in signals) else 0
+
+
 # ---------- 四源信号构建（DA-T-04 Schema，query_reason 必填 BA-BR-10） ----------
 
 
@@ -277,6 +315,60 @@ def build_tx_signal(
         raw_ref=f"case={case_id}:tx-cluster",
         velocity_json=velocity,
     )
+
+
+def build_large_amount_signal(
+    case_id: str,
+    txs: list[dict],
+    baseline: dict | None,
+    query_reason: str,
+    now: datetime,
+    *,
+    p95_ratio: float = LARGE_AMOUNT_P95_RATIO,
+    cold_min: float = LARGE_AMOUNT_COLD_MIN,
+) -> dict | None:
+    """单笔大额/偏离基线信号（盗卡/盗用特征）——相对基线优先：
+    有基线（p95>0）→ 单笔 ≥ p95×ratio 触发（跨分布自适应，ratio 热配）；
+    冷启动（无基线/p95=0）→ 绝对高安全下限 cold_min 兜底。
+    PaySim 实证：绝对 2000 下限在资金移动分布 92.8% 误报 → 相对化修复。"""
+    if not txs:
+        return None
+    max_amt = max(float(t["amount"]) for t in txs)
+    if baseline and float(baseline.get("p95_amount") or 0) > 0:
+        p95 = float(baseline["p95_amount"])
+        threshold = p95 * p95_ratio
+        if max_amt < threshold:
+            return None
+        conf = min(1.0, 0.5 + (max_amt - threshold) / max(threshold, 1.0) * 0.5)
+        return _signal(
+            "tx", "large_amount_burst", round(conf, 2), query_reason, now,
+            raw_ref=f"case={case_id}:max={max_amt:.2f}>=p95x{p95_ratio:g}={threshold:.2f}")
+    if max_amt < cold_min:
+        return None
+    conf = min(1.0, 0.5 + (max_amt - cold_min) / max(cold_min, 1.0) * 0.5)
+    return _signal(
+        "tx", "large_amount_burst", round(conf, 2), query_reason, now,
+        raw_ref=f"case={case_id}:max={max_amt:.2f}>=cold={cold_min:g}")
+
+
+def build_payee_conc_signal(
+    case_id: str,
+    payee_top: dict | None,
+    query_reason: str,
+    now: datetime,
+    *,
+    count_min: int = PAYEE_CONC_COUNT_MIN,
+    amount_min: float = PAYEE_CONC_AMOUNT_MIN,
+) -> dict | None:
+    """24h 同收款方集中信号（团伙集中收款/跑分出口特征，SAME_PAYEE 边语义，BR-06 同源）"""
+    if not payee_top:
+        return None
+    if payee_top["cnt"] < count_min or payee_top["total"] < amount_min:
+        return None
+    conf = min(1.0, 0.5 + payee_top["cnt"] / 20)
+    return _signal(
+        "tx", "payee_concentration", round(conf, 2), query_reason, now,
+        raw_ref=f"case={case_id}:payee={payee_top['payee']}:cnt={payee_top['cnt']}")
 
 
 def normalize_credit_report(
@@ -388,6 +480,8 @@ def score_signals(
     bonus: int = VELOCITY_BONUS,
     temporal: dict | None = None,
     baseline_dev: float | None = None,
+    large_bonus: int = LARGE_AMOUNT_BONUS,
+    payee_bonus: int = PAYEE_CONC_BONUS,
 ) -> int:
     """基础分 = Σ(confidence × 源权重) × 100 + velocity 加分
     + 时序三模式加分（BA-BR-17）+ 基线偏离加分（BA-BR-15 双轨），封顶 100"""
@@ -403,6 +497,8 @@ def score_signals(
                 + velocity_bonus(velocity, t1h=t1h, t24h=t24h, bonus=bonus)
                 + temporal_bonus(temporal or {})
                 + baseline_bonus(baseline_dev)
+                + large_amount_bonus(signals, large_bonus)
+                + payee_conc_bonus(signals, payee_bonus)
                 + 0.5
             )
         ),
@@ -475,6 +571,15 @@ class AggregationService:
         except (KeyError, TypeError, ValueError):
             return default
 
+    def _cfg_float(self, key: str, default: float) -> float:
+        """从 ConfigService 读浮点阈值（独立评估补强：大额相对比例等）"""
+        if self.config is None:
+            return default
+        try:
+            return float(self.config.values[key])
+        except (KeyError, TypeError, ValueError):
+            return default
+
     def _thresholds(self) -> dict:
         """SC-06 阈值热值快照（D1）：每次聚合实时读取，变更不重启生效。
         键与 db/init/01-schema.sql 种子、scripts/nacos_register.py THRESHOLDS 同源。"""
@@ -490,6 +595,13 @@ class AggregationService:
             # BA-BR-28 自动关闭金额上限（缺口#5 可治理自动关闭，策略管理员经配置通道修订）
             "auto_close_max": self._cfg_int(
                 "br-28-auto-close-max-amount", AUTO_CLOSE_MAX_AMOUNT_DEFAULT),
+            # 独立评估补强（2026-08，scripts/independent_eval.py 实证）：大额/收款方集中信号热值
+            "large_ratio": self._cfg_float("br-large-amount-p95-ratio", LARGE_AMOUNT_P95_RATIO),
+            "large_cold": self._cfg_int("br-large-amount-cold-min", LARGE_AMOUNT_COLD_MIN),
+            "large_bonus": self._cfg_int("br-large-amount-bonus", LARGE_AMOUNT_BONUS),
+            "payee_cnt": self._cfg_int("br-payee-conc-count", PAYEE_CONC_COUNT_MIN),
+            "payee_amt": self._cfg_int("br-payee-conc-amount", PAYEE_CONC_AMOUNT_MIN),
+            "payee_bonus": self._cfg_int("br-payee-conc-bonus", PAYEE_CONC_BONUS),
         }
 
     async def run(self, case_id: str) -> dict:
@@ -511,7 +623,8 @@ class AggregationService:
 
     async def _run(self, case_id: str) -> dict:
         case = await self.pool.fetchrow(
-            "SELECT case_id, subject_ref, status, version, context_json FROM risk_case WHERE case_id=$1",
+            "SELECT case_id, subject_ref, status, version, context_json, risk_score, source_type "
+            "FROM risk_case WHERE case_id=$1",
             case_id,
         )
         if not case:
@@ -601,6 +714,26 @@ class AggregationService:
             if tx_sig:
                 tx_sig["velocity_json"] = velocity_ext
                 signals.append(tx_sig)
+        # 独立评估补强：大额（盗卡/盗用）与收款方集中（团伙出口）信号——
+        # 修复检测内核只识别 velocity、漏掉金额型与关系型欺诈的缺口
+        large_sig = build_large_amount_signal(
+            case_id, txs, baseline, reason, now,
+            p95_ratio=th["large_ratio"], cold_min=th["large_cold"])
+        if large_sig:
+            large_sig["velocity_json"] = velocity_ext
+            signals.append(large_sig)
+        payee_top: dict | None = None
+        if "tx" not in degraded:
+            try:
+                payee_top = await self._fetch_payee_concentration(case["subject_ref"])
+            except Exception:  # noqa: BLE001 —— 收款方聚合失败降级不阻断
+                payee_top = None
+        payee_sig = build_payee_conc_signal(
+            case_id, payee_top, reason, now,
+            count_min=th["payee_cnt"], amount_min=th["payee_amt"])
+        if payee_sig:
+            payee_sig["velocity_json"] = velocity_ext
+            signals.append(payee_sig)
         for name, normalize in (
             ("credit", normalize_credit_report),
             ("sentiment", normalize_sentiment),
@@ -661,6 +794,7 @@ class AggregationService:
         _scored = self.scorer.score(
             signals, velocity, t1h=th["t1h"], t24h=th["t24h"], bonus=th["bonus"],
             temporal=patterns, baseline_dev=dev,
+            large_bonus=th["large_bonus"], payee_bonus=th["payee_bonus"],
         )
         score = _scored["score"]
         # BA-BR-04（SC-04）：黑名单主体立案即高风险，处置建议拦截，
@@ -705,6 +839,11 @@ class AggregationService:
             route = "investigate"
         if recommended_action and route == "noise":
             route = "investigate"  # 黑名单主体不得降噪归档，必须入人工通道（SC-04）
+        # 单笔欺诈盲区修复（独立评估 Sparkov 实证）：显式欺诈来源/立案高严重度
+        # 不得降噪自动关闭（fail-closed）——被显式声明的风险必须转人工调查
+        if route == "noise" and explicit_fraud_alert(
+                int(case.get("risk_score") or 0), case.get("source_type") or "UNKNOWN"):
+            route = "investigate"
         if route == "noise" and not auto_close_eligible(
                 len(signals), amount, th["auto_close_max"]):
             route = "investigate"  # BA-BR-28：不满足自动关闭准入（金额超标准上限）转调查
@@ -855,6 +994,21 @@ class AggregationService:
             subject_ref,
         )
         return [{"amount": r["amount"], "ts": r["ts"]} for r in rows]
+
+    async def _fetch_payee_concentration(self, subject_ref: str) -> dict | None:
+        """24h 内主体出账按收款方聚合：返回笔数最多的一档（SAME_PAYEE 边语义，BR-06 同源）"""
+        rows = await self.pool.fetch(
+            """SELECT payee_hash, count(*) AS cnt, sum(amount) AS total
+               FROM transaction
+               WHERE account_hash=$1 AND payee_hash IS NOT NULL
+                 AND ts >= now() - interval '24 hours'
+               GROUP BY payee_hash ORDER BY cnt DESC LIMIT 1""",
+            subject_ref,
+        )
+        if not rows:
+            return None
+        return {"payee": rows[0]["payee_hash"].strip(), "cnt": int(rows[0]["cnt"]),
+                "total": float(rows[0]["total"] or 0)}
 
     async def _detect_fund_loop(self, subject_ref: str, now: datetime) -> bool:
         """B2：90 分钟三层收款链边集 → 纯函数 match_fund_loop（每层 ≤50 防爆炸，

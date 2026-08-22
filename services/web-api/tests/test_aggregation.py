@@ -11,9 +11,10 @@ import pytest
 
 from app.skills.aggregation import (
     AUTO_AMOUNT_MAX, AUTO_SCORE_MAX, SOURCE_WEIGHTS, VELOCITY_BONUS, ZERO_VELOCITY,
-    build_tx_signal, compute_velocity, dedupe_signals, normalize_complaints,
-    normalize_credit_report, normalize_sentiment, score_signals, triage,
-    velocity_bonus,
+    baseline_deviation, build_large_amount_signal, build_payee_conc_signal,
+    build_tx_signal, compute_velocity, dedupe_signals, explicit_fraud_alert,
+    normalize_complaints, normalize_credit_report, normalize_sentiment,
+    score_signals, triage, velocity_bonus,
 )
 
 NOW = datetime(2026, 8, 13, 12, 0, 0, tzinfo=timezone.utc)
@@ -189,3 +190,72 @@ def test_triage_thresholds_traceable():
     assert VELOCITY_BONUS == 30
     assert SOURCE_WEIGHTS == {"tx": 0.4, "credit": 0.2, "complaint": 0.25, "sentiment": 0.15,
                               "internal": 0.25}   # BA-BR-05 高频异常追加源
+
+
+# ---------- 独立评估补强：大额/收款方集中信号（2026-08 闭合环修复，scripts/independent_eval.py 实证） ----------
+
+def test_large_amount_signal_triggers_on_big_txn():
+    """相对基线路径：单笔 ≥ p95×3 触发（基线 p95=800 → 阈值 2400，3000 触发）"""
+    baseline = {"ewma_amount": 200.0, "p95_amount": 800.0, "hour_histogram": [0] * 24, "tx_count": 60}
+    sig = build_large_amount_signal("C", [{"amount": 3000.0, "ts": NOW}], baseline, REASON, NOW)
+    assert sig is not None
+    assert sig["type"] == "large_amount_burst" and sig["source"] == "tx"
+
+
+def test_large_amount_signal_ignores_small_txns():
+    txs = [{"amount": 100.0, "ts": NOW}]
+    assert build_large_amount_signal("C", txs, None, REASON, NOW) is None
+
+
+def test_large_amount_signal_relative_to_baseline():
+    """相对基线优先：单笔 ≥ p95×3 触发、低于不触发（跨分布自适应）"""
+    baseline = {"ewma_amount": 200.0, "p95_amount": 800.0, "hour_histogram": [0] * 24, "tx_count": 60}
+    assert build_large_amount_signal("C", [{"amount": 2200.0, "ts": NOW}], baseline, REASON, NOW) is None  # 2200 < 2400
+    sig = build_large_amount_signal("C", [{"amount": 2600.0, "ts": NOW}], baseline, REASON, NOW)
+    assert sig is not None and sig["type"] == "large_amount_burst"  # 2600 ≥ 2400
+
+
+def test_large_amount_signal_cold_start_high_floor():
+    """冷启动（无基线）只用高安全下限：小/中额不触发，≥5 万才触发"""
+    assert build_large_amount_signal("C", [{"amount": 9999.0, "ts": NOW}], None, REASON, NOW) is None
+    sig = build_large_amount_signal("C", [{"amount": 60000.0, "ts": NOW}], None, REASON, NOW)
+    assert sig is not None
+
+
+def test_payee_conc_signal_triggers_on_concentration():
+    payee_top = {"payee": "M1", "cnt": 8, "total": 1600.0}
+    sig = build_payee_conc_signal("C", payee_top, REASON, NOW)
+    assert sig is not None and sig["type"] == "payee_concentration"
+
+
+def test_payee_conc_signal_ignores_dispersed():
+    payee_top = {"payee": "M1", "cnt": 3, "total": 300.0}
+    assert build_payee_conc_signal("C", payee_top, REASON, NOW) is None
+
+
+def test_baseline_deviation_single_txn_returns_none():
+    """独立评估发现：近期窗口单笔大额曾触发偏离加分（误报）→ 加最小样本门槛"""
+    baseline = {"ewma_amount": 30.0, "p95_amount": 50.0,
+                "hour_histogram": [0] * 24, "tx_count": 100}
+    assert baseline_deviation(baseline, [{"amount": 500.0, "ts": NOW}]) is None
+
+
+def test_explicit_fraud_alert_never_auto_close():
+    """单笔欺诈盲区修复（独立评估 Sparkov 实证）：显式欺诈来源/高严重度立案不得降噪自动关闭"""
+    assert explicit_fraud_alert(85, "fraud_ticket") is True     # 显式欺诈票据
+    assert explicit_fraud_alert(70, "tx_anomaly") is True       # 交易异常 + 审批线
+    assert explicit_fraud_alert(85, "demo_script") is True      # 高严重度（≥70）
+    assert explicit_fraud_alert(55, "demo_script") is False     # 中严重度演示
+    assert explicit_fraud_alert(50, "TEST") is False            # 测试装配不受影响
+    assert explicit_fraud_alert(0, "UNKNOWN") is False
+
+
+def test_score_signals_new_evidence_bonuses_push_over_auto_line():
+    """独立评估发现：纯 tx 证据（权重 0.4）封顶 40 分、低于自动放行线 40 →
+    大额/收款方集中证据加分使强证据入调查（修复漏检，召回 40%→96.6% 实证）"""
+    baseline = {"ewma_amount": 200.0, "p95_amount": 800.0, "hour_histogram": [0] * 24, "tx_count": 60}
+    large = build_large_amount_signal("C", [{"amount": 3000.0, "ts": NOW}], baseline, REASON, NOW)
+    assert large is not None
+    assert score_signals([large], ZERO_VELOCITY) >= AUTO_SCORE_MAX
+    pc = build_payee_conc_signal("C", {"payee": "M1", "cnt": 8, "total": 1600.0}, REASON, NOW)
+    assert score_signals([pc], ZERO_VELOCITY) >= AUTO_SCORE_MAX
