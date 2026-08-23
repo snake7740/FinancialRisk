@@ -1,33 +1,72 @@
-# 公开数据集（回放验证用，不入库）
+# 公开数据集（独立评估用，不入库）
 
-本目录存放 `scripts/dataset_replay.py` 回放所用的公开数据集原始文件。
-数据文件体积大（~144MB）且可从公开渠道随时获取，**不提交进 git**（.gitignore 已排除）。
+本目录存放独立评估（`scripts/independent_eval.py`）与数据集回放（`scripts/dataset_replay.py`）
+所用的公开数据集原始文件。文件体积大且可从公开渠道随时获取，**不提交进 git**（.gitignore 已排除）。
+完整评估方法与结论见 [docs/reports/independent-eval.md](../reports/independent-eval.md)。
+
+## 数据清单（2026-08-23，共 6 文件 ~627MB）
+
+| 文件 | 大小 | 行数 | 来源 | 验证用途与结论 |
+| --- | --- | --- | --- | --- |
+| fraudTrain.csv | 335 MB | 1,296,675 | Sparkov（Kaggle API 匿名下载） | **主体级校准**：Lift 9.15x / 召回 70.3% / 误报 4.4%（默认工作点） |
+| fraudTest.csv | 143 MB | 555,719 | 同上 | 同上（评估时与 train 按卡合并） |
+| creditcard.csv | 144 MB | 284,807 | ULB（Zenodo） | 无主体 ID：金额单维 AP 0.0021、velocity 假命中（诚实负结果，docs/11） |
+| paysim.csv | 3.9 MB | 50,000 | PaySim（GitHub raw） | 域边界：余额操纵欺诈 vs 卡信号，机制不匹配（诚实负结果） |
+| sparkov_test.txt | 1.5 MB | 2,077 | Sparkov 生成器 tests/data 合并 | 单笔欺诈盲区实证（零告警 → fail-closed 修复） |
+
+---
+
+## fraudTrain.csv / fraudTest.csv（完整 Sparkov，卡欺诈，**主体级**）
+
+- 内容：合成信用卡交易 1,852,394 笔（999 张卡 × 30 天历史），列含
+  `cc_num`（主体卡号）/ `merchant`（收款方）/ `category`（≈MCC）/ `amt` /
+  `unix_time`（时间戳，可算 1h/24h velocity）/ `is_fraud`（标签）；
+- 来源：Kaggle [kartik2112/fraud-detection](https://www.kaggle.com/datasets/kartik2112/fraud-detection)（CC0）；
+- 获取（**匿名 API 下载，无需登录**，幂等脚本）：
+
+```powershell
+.venv/Scripts/python scripts/fetch_sparkov.py        # 下载+解压+行数校验+清理
+.venv/Scripts/python scripts/fetch_sparkov.py --force  # 强制重下
+```
+
+- 校准评估（交易级，每笔到达时按 [now-24h, now] 窗口裁决）：
+
+```powershell
+.venv/Scripts/python scripts/independent_eval.py --sparkov-full
+# 阈值敏感度：--large-ratio 2 --large-bonus 25（见 docs/reports/independent-eval.md §3.4）
+```
 
 ## creditcard.csv（ULB Credit Card Fraud Detection）
 
 - 内容：2013-09 欧洲持卡人两天 284,807 笔信用卡交易，492 笔欺诈（0.172%），
   PCA 匿名特征 V1-V28 + Time + Amount + Class；
 - 提供者：Andrea Dal Pozzolo 等（ULB Machine Learning Group & Worldline）；
-- 存档：Zenodo DOI [10.5281/zenodo.7395559](https://doi.org/10.5281/zenodo.7395559)
-  （存档声明 CC-BY-4.0）；
-- 原始：Kaggle [mlg-ulb/creditcardfraud](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud)
-  （DbCL 许可，学术引用请注明提供者）；
-- 完整性：md5 `e90efcb83d69faf99fcab8b0255024de`。
+- 存档：Zenodo DOI [10.5281/zenodo.7395559](https://doi.org/10.5281/zenodo.7395559)（CC-BY-4.0）；
+- 原始：Kaggle [mlg-ulb/creditcardfraud](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud)（DbCL）；
+- 完整性：md5 `e90efcb83d69faf99fcab8b0255024de`；
+- 验证结论：**无主体 ID**——金额单维 AP 0.0021（≈随机）、velocity 假命中（lift 0.96x），
+  不能验证主体级规则（docs/11 诚实负结果，与 Sparkov 的 Lift 9.15x 形成对照）。
 
-下载（任一渠道）：
+## paysim.csv（PaySim 移动支付模拟）
+
+- 内容：移动支付交易 50,000 笔，列含 `nameOrig`（主体）/ `nameDest`（收款方）/
+  `step`（小时粒度）/ `amount` / `isFraud`；
+- 来源：`ahmednagydewair/Fraud-Detection-` final.csv（GitHub raw，PaySim 1/4 缩放）；
+- 验证结论：欺诈机制（余额操纵）与卡反欺诈信号**不匹配**（Lift 0.95x ≈ 随机）——
+  域边界，非缺陷（诚实负结果）。
+
+## sparkov_test.txt（Sparkov 生成器测试夹具）
+
+- 内容：`namebrandon/Sparkov_Data_Generation` tests/data 合并，2,077 笔
+  （`customer|date|time|ts|category|amount|fraud|...`，每客户仅 1 笔）；
+- 验证结论：单笔交易欺诈结构性失明实证（零告警）——触发 `explicit_fraud_alert`
+  fail-closed 修复（显式来源/高严重度不得自动关闭）。
+
+---
+
+## 评估运行
 
 ```powershell
-# Zenodo（学术存档，含 md5 可校验）
-curl.exe -L -o creditcard.csv `
-  "https://zenodo.org/api/records/7395559/files/creditcard.csv/content"
-
-# 校验
-Get-FileHash -Algorithm MD5 creditcard.csv
-```
-
-回放与报告生成：
-
-```powershell
-c:\MyGit\TradeGuard\.venv\Scripts\python.exe scripts\dataset_replay.py
-# 输出：docs/reports/dataset-replay.md
+.venv/Scripts/python scripts/independent_eval.py
+# 输出：受控合成（100% 召回/0 误报）+ 缺陷探针 + PaySim + Sparkov 测试集 + 完整 Sparkov 校准
 ```
