@@ -71,7 +71,7 @@ def test_load_skill_real_pack_loadable():
     spec = load_skill(skills_dir() / "AA-SK-01-signal-aggregation.md")
     assert spec.loadable is True, spec.error
     assert spec.agent == "AA-AG-02"
-    assert spec.test_cases == 22
+    assert spec.test_cases == 31   # 与 AA-SK-01 frontmatter test-cases 同源（test_aggregation +9 后同步）
     assert "record_case_signals" in spec.depends_mcp
     assert "risk_case" in spec.depends_tables
     assert spec.degradation_paths            # 降级路径可被第三方消费
