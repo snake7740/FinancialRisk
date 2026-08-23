@@ -7,7 +7,7 @@ entrypoint: services/web-api/app/skills/aggregation.py
 depends-mcp: query_transactions, query_credit_report, query_sentiment, query_complaints, record_case_signals
 depends-tables: risk_signal, risk_case
 tests: services/web-api/tests/test_aggregation.py, services/web-api/tests/test_br05_high_freq.py
-test-cases: 31
+test-cases: 32
 degradation-paths: 单源超时重试 2 次后降级置空, 全源失败 E-AGG-ALL-FAIL 转人工
 ---
 

@@ -14,7 +14,7 @@ from app.skills.aggregation import (
     baseline_deviation, build_large_amount_signal, build_payee_conc_signal,
     build_tx_signal, compute_velocity, dedupe_signals, explicit_fraud_alert,
     normalize_complaints, normalize_credit_report, normalize_sentiment,
-    score_signals, triage, velocity_bonus,
+    score_signals, strong_external_signal, triage, velocity_bonus,
 )
 
 NOW = datetime(2026, 8, 13, 12, 0, 0, tzinfo=timezone.utc)
@@ -248,6 +248,38 @@ def test_explicit_fraud_alert_never_auto_close():
     assert explicit_fraud_alert(55, "demo_script") is False     # 中严重度演示
     assert explicit_fraud_alert(50, "TEST") is False            # 测试装配不受影响
     assert explicit_fraud_alert(0, "UNKNOWN") is False
+
+
+def test_strong_external_signal_forces_investigate():
+    """A2 多源融合验证实证（CFPB 真实投诉 1.5% 欺诈类）：直接欺诈证据——投诉否认
+    （=chargeback 前置 BA-BP-02）/征信高危——即使加权分 <40（外部源权重不足）
+    也不得自动放行，必须转人工调查（fail-closed 语义）"""
+    deny = [{"source": "complaint", "type": "complaint_deny_transaction",
+             "severity": "high", "desc": "持卡人否认交易"}]
+    credit = [{"source": "credit", "type": "credit_band_high",
+               "severity": "high", "desc": "征信高危"}]
+    assert strong_external_signal(deny) is True
+    assert strong_external_signal(credit) is True
+    # 弱外部信号（舆情/一般投诉）与内部信号不受影响
+    assert strong_external_signal([{"source": "sentiment", "type": "sentiment_neg",
+                                    "severity": "medium", "desc": "舆情"}]) is False
+    assert strong_external_signal([{"source": "internal", "type": "high_freq",
+                                    "severity": "medium", "desc": "高频"}]) is False
+    assert strong_external_signal([]) is False
+
+    # 组合验证：分数 <40 的 auto_release 路由被强外部信号改为 investigate
+    route = triage(38, 1000.0, deny)
+    assert route == "auto_release"          # 权重不足：38 分本会自动放行
+    if route == "auto_release" and strong_external_signal(deny):
+        route = "investigate"               # 复刻 _run 闸门（A2 实证修复）
+    assert route == "investigate"           # 直接欺诈证据必须转调查
+    # 对照：同分同额无强外部信号维持原路由
+    weak = [{"source": "sentiment", "type": "sentiment_neg",
+             "severity": "medium", "desc": "舆情"}]
+    route2 = triage(38, 1000.0, weak)
+    if route2 == "auto_release" and strong_external_signal(weak):
+        route2 = "investigate"
+    assert route2 == "auto_release"
 
 
 def test_score_signals_new_evidence_bonuses_push_over_auto_line():

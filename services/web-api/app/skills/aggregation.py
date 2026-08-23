@@ -49,6 +49,9 @@ EXPLICIT_RISK_MIN = 70      # 立案高严重度线（对齐 BA-BR-02 审批线�
 # 显式欺诈来源：案件因明确欺诈/交易异常而立案（AlertIn.source_type 枚举），
 # 不得因聚合零信号被降噪自动关闭（单笔欺诈盲区修复，Sparkov 实证）
 HIGH_RISK_SOURCE_TYPES = ("fraud_ticket", "tx_anomaly")
+# A2 多源融合验证实证（2026-08）：外部源强信号单独 <40 分被 auto_release——
+# 直接欺诈证据（投诉否认=chargeback 前置 BA-BP-02 / 征信高危）必须强制调查（fail-closed）
+STRONG_EXTERNAL_TYPES = ("complaint_deny_transaction", "credit_band_high")
 EXTERNAL_SOURCES = ("credit", "sentiment", "complaint")
 # 独立评估补强（2026-08，闭合环修复）：检测内核原只识别 velocity，补大额与收款方集中信号
 LARGE_AMOUNT_P95_RATIO = 3.0     # 单笔 ≥ 自身基线 p95×3 视为偏离大额（相对基线优先，跨分布可用）
@@ -86,6 +89,12 @@ def explicit_fraud_alert(seed_score: int, source_type: str) -> bool:
     的告警不得降噪自动关闭——fail-closed：被显式声明的风险必须转人工调查。
     与 docs/01 澄清不冲突：seed 分不参与 BR-01/02 门控判定，本规则只禁止自动关闭。"""
     return source_type in HIGH_RISK_SOURCE_TYPES or seed_score >= EXPLICIT_RISK_MIN
+
+
+def strong_external_signal(signals: list[dict]) -> bool:
+    """外部源强信号强制调查（A2 多源验证实证）：投诉否认/征信高危是直接欺诈证据，
+    即使分数 <40（权重不足）也不得自动放行——转人工调查（fail-closed 语义）。"""
+    return any(s.get("type") in STRONG_EXTERNAL_TYPES for s in signals)
 
 
 class AggregationStateError(Exception):
@@ -843,6 +852,9 @@ class AggregationService:
         # 不得降噪自动关闭（fail-closed）——被显式声明的风险必须转人工调查
         if route == "noise" and explicit_fraud_alert(
                 int(case.get("risk_score") or 0), case.get("source_type") or "UNKNOWN"):
+            route = "investigate"
+        # A2 多源验证实证：直接欺诈证据（投诉否认/征信高危）即使分数 <40 也不得自动放行
+        if route == "auto_release" and strong_external_signal(signals):
             route = "investigate"
         if route == "noise" and not auto_close_eligible(
                 len(signals), amount, th["auto_close_max"]):

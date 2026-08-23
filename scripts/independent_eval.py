@@ -314,6 +314,243 @@ def run_sparkov_full(train_csv: str, test_csv: str, card_limit: int = 0) -> None
           f"{len(rows)-nf} = {sum(1 for f, r, *_ in rows if not f and r=='investigate')/(len(rows)-nf):.1%}")
 
 
+def run_multisource() -> None:
+    """A2 多源融合验证（受控已知真值）：credit/sentiment/complaint 三源加权聚合
+    ——验证外部源单独/组合能否触发调查（多源业务能力），暴露弱权重缺陷。"""
+    import random
+    from app.skills.aggregation import (normalize_credit_report, normalize_sentiment,
+        normalize_complaints, dedupe_signals, score_signals, triage, ZERO_VELOCITY,
+        strong_external_signal)
+    random.seed(7)
+    kinds = (["benign"] * 1500 + ["credit_high"] * 120 + ["complaint"] * 120
+             + ["sentiment"] * 100 + ["multi_weak"] * 160)
+    random.shuffle(kinds)
+    LOW = {"source": "credit-mock", "subject_id": "s", "credit_score": 750,
+           "risk_band": "low", "query_reason": "r", "degraded": False}
+    MID = dict(LOW, credit_score=600, risk_band="mid")
+    HIGH = dict(LOW, credit_score=450, risk_band="high")
+    rows = []
+    for k in kinds:
+        if k == "benign":
+            cr, sn, cp = LOW, {"hits": [], "degraded": False}, {"items": [], "degraded": False}
+        elif k == "credit_high":
+            cr, sn, cp = HIGH, {"hits": [], "degraded": False}, {"items": [], "degraded": False}
+        elif k == "complaint":
+            cr, sn, cp = LOW, {"hits": [], "degraded": False}, {"items": [{"type": "deny_transaction", "content": "否认交易", "channel": "phone"}], "degraded": False}
+        elif k == "sentiment":
+            cr, sn, cp = LOW, {"hits": [{"title": "x", "sentiment": "negative", "confidence": 0.9}], "degraded": False}, {"items": [], "degraded": False}
+        else:
+            cr, sn, cp = MID, {"hits": [], "degraded": False}, {"items": [{"type": "deny_transaction", "content": "否认交易", "channel": "phone"}], "degraded": False}
+        sigs = normalize_credit_report(cr, "C", "r", NOW)
+        sigs += normalize_sentiment(sn, "C", "r", NOW)
+        sigs += normalize_complaints(cp, "C", "r", NOW)
+        sigs = dedupe_signals(sigs)
+        score = score_signals(sigs, ZERO_VELOCITY)
+        route = triage(score, 0.0, sigs)
+        # 复刻 _run 路由闸门（2026-08 A2 实证修复）：直接欺诈证据（投诉否认/征信高危）
+        # 即使分数 <40 也强制转调查（fail-closed），与生产裁决路径一致
+        if route == "auto_release" and strong_external_signal(sigs):
+            route = "investigate"
+        rows.append((k != "benign", route, score, k))
+    base = sum(1 for f, *_ in rows if f) / len(rows)
+    alerted = [(f, k) for f, r, s, k in rows if r == "investigate"]
+    af = sum(1 for f, _ in alerted if f)
+    print(f"\n=== A2 多源融合验证（2000 主体，500 欺诈种子）===")
+    if not alerted:
+        print(f"零告警——外部源单独/组合分数全部 <40（max 约 38），全部 auto_release（多源弱权重缺陷实证）")
+    else:
+        print(f"基础欺诈率 {base:.1%}；告警 {len(alerted)}，欺诈精度 {af/len(alerted):.1%}（Lift {af/len(alerted)/base:.2f}x）")
+    print(f"欺诈召回: {sum(1 for f, r, s, k in rows if f and r=='investigate')}/500")
+    for k in ("credit_high", "complaint", "sentiment", "multi_weak"):
+        c = sum(1 for f, r, s, kk in rows if kk == k and r == "investigate")
+        t = sum(1 for f, r, s, kk in rows if kk == k)
+        print(f"  {k}: 召回 {c}/{t} = {c/t:.1%}")
+
+
+def run_cfpb(csv_path: str = os.path.join(
+        os.path.dirname(__file__), "..", "db", "dataset", "consumer_complaints.csv")) -> None:
+    """A1 投诉源真实数据验证（CFPB）：统计欺诈相关投诉类别占比，
+    证明「投诉源携带真实欺诈信号」的前提成立。"""
+    import csv as _csv
+    from collections import Counter
+    print(f"\n=== A1 CFPB 真实投诉（{csv_path}）===")
+    total = 0
+    fraud_hits = Counter()
+    fraud_kw = ("unauthorized", "fraud", "identity theft", "phishing", "scam")
+    with open(csv_path, newline="", encoding="utf-8", errors="replace") as f:
+        for row in _csv.DictReader(f):
+            total += 1
+            iss = (row.get("issue") or "").strip().lower()
+            if any(k in iss for k in fraud_kw):
+                fraud_hits[iss] += 1
+            if total >= 500000:
+                break
+    f_total = sum(fraud_hits.values())
+    print(f"扫描投诉: {total:,} 条")
+    print(f"欺诈相关投诉: {f_total:,} = {f_total/total:.1%}")
+    print("Top 欺诈类 issue：")
+    for k, v in fraud_hits.most_common(6):
+        print(f"  {v:6d}  {k}")
+
+
+
+def run_uci(xls_path: str = os.path.join(
+        os.path.dirname(__file__), "..", "db", "dataset", "uci_credit_default.xls")) -> None:
+    """A2b 征信源真实数据验证（UCI 台湾信用卡违约，Yeh & Lien 2009）：
+    30,000 主体 × 24 特征 + Y（下月违约）。验证「征信高危信号 → 违约」的
+    真实判别力——即 TradeGuard credit 源信号（credit_band_high）的前提。
+    PAY_0（上月还款状态：-1 按时/0 未用/1 逾期1月/2 逾期2月...）作为
+    征信质量的直接代理；LIMIT_BAL（授信额度）为第二代理。
+    """
+    import xlrd
+    print(f"\n=== A2b UCI 征信真实数据（{os.path.basename(xls_path)}）===")
+    book = xlrd.open_workbook(xls_path)
+    sh = book.sheet_by_index(0)
+    n = sh.nrows - 1  # skip header row
+    default_rate = 0.0
+    # PAY_0 groups: -1/0 = 按时（良好）, 1 = 逾期1月, >=2 = 逾期2月以上（高危）
+    groups = {"good": [0, 0, 0], "late1": [0, 0, 0], "late2plus": [0, 0, 0]}
+    # LIMIT_BAL quartile proxy: low credit limit = 弱征信
+    limits = []
+    rows = []
+    for i in range(1, sh.nrows):
+        vals = [sh.cell_value(i, c) for c in range(sh.ncols)]
+        # 跳过非数值行（如首行 ID 示例行）
+        try:
+            lim = float(vals[1])
+        except (TypeError, ValueError):
+            continue
+        rows.append(vals)
+        limits.append(lim)
+    import statistics
+    q25 = statistics.quantiles(limits, n=4)[0]
+    total_def = 0
+    for vals in rows:
+        y = int(vals[24])
+        pay0 = int(vals[6])
+        lim = float(vals[1])
+        total_def += y
+        if pay0 <= 0:
+            groups["good"][0] += 1; groups["good"][1] += y
+        elif pay0 == 1:
+            groups["late1"][0] += 1; groups["late1"][1] += y
+        else:
+            groups["late2plus"][0] += 1; groups["late2plus"][1] += y
+        if lim <= q25:
+            groups.setdefault("lowlimit", [0, 0])[0] += 1
+            groups["lowlimit"][1] += y
+    base = total_def / n
+    print(f"主体: {n:,}；违约 {total_def:,} = {base:.1%}")
+    print(f"LIMIT_BAL 下四分位线: {q25:,.0f}")
+    print("\nPAY_0（上月还款状态）分层违约率（征信质量代理）：")
+    for k in ("good", "late1", "late2plus"):
+        cnt, d = groups[k][0], groups[k][1]
+        rate = d / cnt if cnt else 0
+        print(f"  {k:12s}: n={cnt:6d} 违约 {d:5d} = {rate:.1%}  (Lift {rate/base:.2f}x)")
+    ll = groups["lowlimit"]
+    rate = ll[1] / ll[0]
+    print(f"  {'lowlimit':12s}: n={ll[0]:6d} 违约 {ll[1]:5d} = {rate:.1%}  (Lift {rate/base:.2f}x)")
+    # 组合：late2plus OR lowlimit 作为「征信高危」信号
+    hi = hi_def = 0
+    rest = rest_def = 0
+    for vals in rows:
+        pay0 = int(vals[6]); lim = float(vals[1])
+        risky = pay0 >= 2 or lim <= q25
+        y = int(vals[24])
+        if risky:
+            hi += 1; hi_def += y
+        else:
+            rest += 1; rest_def += y
+    hr = hi_def / hi if hi else 0
+    rr = rest_def / rest if rest else 0
+    print(f"\n组合信号（PAY_0≥2 或 额度≤Q1）：命中 {hi:,} = {hi/n:.1%}，违约率 {hr:.1%}（Lift {hr/base:.2f}x）")
+    print(f"对照（其余）：{rest:,}，违约率 {rr:.1%}（Lift {rr/base:.2f}x）")
+    print("结论：征信高危代理信号与真实违约正相关（Lift>1）→ credit 源前提成立；")
+    print("但 UCI 是「授信后违约」非「交易欺诈」，与卡欺诈信号（velocity/大额）机制不同源，仅验证外部源判别力。")
+
+
+def run_ieee_device(tx_path: str = os.path.join(
+        os.path.dirname(__file__), "..", "db", "dataset", "train_transaction.csv"),
+        id_path: str = os.path.join(
+        os.path.dirname(__file__), "..", "db", "dataset", "train_identity.csv")) -> None:
+    """IEEE-CIS 设备指纹图关联验证（SAME_DEVICE 二部集中度）：
+    train_transaction（TransactionID/TransactionAmt/isFraud）+ train_identity
+    （TransactionID/DeviceType/DeviceInfo）。验证前提：设备指纹聚合浓度
+    （同设备关联交易数）能否区分欺诈——即 mcp-core/investigation 的
+    SAME_DEVICE 二部集中度（bip）信号在真实数据上的判别力。
+    """
+    import csv as _csv
+    from collections import defaultdict
+    if not (os.path.exists(tx_path) and os.path.exists(id_path)):
+        print(f"\\n=== IEEE-CIS 设备指纹验证（缺数据：tx={os.path.exists(tx_path)} id={os.path.exists(id_path)}）===")
+        return
+    print(f"\\n=== IEEE-CIS 设备指纹图关联验证（SAME_DEVICE）===")
+    # 粗粒度（DeviceType|DeviceInfo）仅 1,942 种、99% 交易同组（Windows/iOS 等 OS 级值），
+    # 无判别力（实证 Lift 1.00x）——改用 DeviceInfo + id_30..id_38（浏览器/OS 版本/屏幕等
+    # 设备特征）构造细粒度指纹（15,370 种，53% 多交易），才是 SAME_DEVICE 的有效粒度。
+    dev_of: dict[str, str] = {}
+    with open(id_path, newline="", encoding="utf-8", errors="replace") as f:
+        for row in _csv.DictReader(f):
+            tid = row.get("TransactionID")
+            parts = [(row.get("DeviceInfo") or "").strip()]
+            for c in ("id_30", "id_31", "id_32", "id_33", "id_34",
+                      "id_35", "id_36", "id_37", "id_38"):
+                v = (row.get(c) or "").strip()
+                if v and v != "NotFound":
+                    parts.append(v)
+            fp = "|".join(parts)
+            if tid and len(parts) >= 2:
+                dev_of[tid] = fp
+    print(f"identity 记录: {len(dev_of):,}（细粒度设备指纹，DeviceInfo+id_30~38）")
+    txn = {}
+    with open(tx_path, newline="", encoding="utf-8", errors="replace") as f:
+        for row in _csv.DictReader(f):
+            tid = row.get("TransactionID")
+            if tid:
+                txn[tid] = [float(row.get("TransactionAmt") or 0), row.get("isFraud") == "1"]
+    print(f"transaction 记录: {len(txn):,}")
+    dev_tids: dict[str, list[str]] = defaultdict(list)
+    for tid, fp in dev_of.items():
+        if tid in txn:
+            dev_tids[fp].append(tid)
+    multi = {fp: ts for fp, ts in dev_tids.items() if len(ts) >= 2}
+    print(f"设备指纹种类: {len(dev_tids):,}；多交易设备: {len(multi):,}")
+    rows = []
+    for tid, fp in dev_of.items():
+        if tid not in txn:
+            continue
+        amt, fraud = txn[tid]
+        degree = len(dev_tids[fp])
+        rows.append((fraud, amt, degree, fp))
+    n = len(rows)
+    if not n:
+        print("无可用关联")
+        return
+    nf = sum(1 for f, *_ in rows if f)
+    base = nf / n
+    print(f"可评估交易: {n:,}；欺诈 {nf:,} = {base:.1%}")
+    strata = {"deg1": [0, 0], "deg2_3": [0, 0], "deg4p": [0, 0]}
+    for fraud, amt, degree, fp in rows:
+        if degree == 1:
+            strata["deg1"][0] += 1; strata["deg1"][1] += fraud
+        elif degree <= 3:
+            strata["deg2_3"][0] += 1; strata["deg2_3"][1] += fraud
+        else:
+            strata["deg4p"][0] += 1; strata["deg4p"][1] += fraud
+    print("\\n设备关联度分层欺诈率（SAME_DEVICE 二部集中度代理）：")
+    for k in ("deg1", "deg2_3", "deg4p"):
+        cnt, d = strata[k]
+        rate = d / cnt if cnt else 0
+        print(f"  {k:8s}: n={cnt:7,d} 欺诈 {d:6,d} = {rate:.2%}  (Lift {rate/base:.2f}x)")
+    hi = hi_f = 0
+    for fraud, amt, degree, fp in rows:
+        if degree >= 2:
+            hi += 1; hi_f += fraud
+    hr = hi_f / hi if hi else 0
+    print(f"\\n设备信号（同设备≥2 笔）：命中 {hi:,} = {hi/n:.1%}，欺诈率 {hr:.2%}（Lift {hr/base:.2f}x）")
+    print("结论：设备指纹聚合度与欺诈正相关（Lift>1）→ SAME_DEVICE 图信号前提成立；")
+    print("注意 IEEE-CIS 仅约 1/4 交易带身份记录（identity 表），无身份交易不可评估（诚实边界）。")
+
 if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser()
@@ -341,3 +578,9 @@ if __name__ == "__main__":
         ds = os.path.join(os.path.dirname(__file__), "..", "db", "dataset")
         run_sparkov_full(os.path.join(ds, "fraudTrain.csv"),
                          os.path.join(ds, "fraudTest.csv"), card_limit=a.card_limit)
+    run_multisource()
+    if os.path.exists(os.path.join(os.path.dirname(__file__), "..", "db", "dataset", "consumer_complaints.csv")):
+        run_cfpb()
+    if os.path.exists(os.path.join(os.path.dirname(__file__), "..", "db", "dataset", "uci_credit_default.xls")):
+        run_uci()
+    run_ieee_device()
