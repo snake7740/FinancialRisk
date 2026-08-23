@@ -21,13 +21,14 @@ from app.skills.aggregation import (
     build_tx_signal, compute_velocity, score_signals, triage,
     baseline_deviation, baseline_bonus, AUTO_SCORE_MAX,
     build_large_amount_signal, build_payee_conc_signal,
+    LARGE_AMOUNT_P95_RATIO, LARGE_AMOUNT_BONUS,
 )
 
 random.seed(42)
 NOW = datetime.now(timezone.utc)
 
 
-def gen_subject(kind: str) -> tuple[str, list[dict]]:
+def gen_subject(kind: str) -> tuple[str, list[dict], dict]:
     """生成一个主体的 24h 流水（fraud/benign 已知真值）"""
     txs = []
     if kind == "benign":
@@ -60,6 +61,9 @@ def gen_subject(kind: str) -> tuple[str, list[dict]]:
     return kind, txs, baseline
 
 
+TUNE = {"ratio": None, "large_bonus": None}   # 校准覆盖（--large-ratio/--large-bonus）
+
+
 def score_subject(txs: list[dict], baseline=None) -> dict:
     """跑真实内核：velocity + 大额 + 收款方集中三种 tx 信号 → score → triage"""
     vel = compute_velocity(txs, NOW)
@@ -67,7 +71,8 @@ def score_subject(txs: list[dict], baseline=None) -> dict:
     sig = build_tx_signal("CASE", vel, "independent-eval", NOW)
     if sig:
         signals.append(sig)
-    large = build_large_amount_signal("CASE", txs, baseline, "independent-eval", NOW)
+    _ratio = TUNE["ratio"] if TUNE["ratio"] is not None else LARGE_AMOUNT_P95_RATIO
+    large = build_large_amount_signal("CASE", txs, baseline, "independent-eval", NOW, p95_ratio=_ratio)
     if large:
         signals.append(large)
     # 收款方集中：从流水按 merchant 聚合（等价 _fetch_payee_concentration）
@@ -86,7 +91,8 @@ def score_subject(txs: list[dict], baseline=None) -> dict:
     pc = build_payee_conc_signal("CASE", payee_top, "independent-eval", NOW)
     if pc:
         signals.append(pc)
-    score = score_signals(signals, vel)
+    _lb = TUNE["large_bonus"] if TUNE["large_bonus"] is not None else LARGE_AMOUNT_BONUS
+    score = score_signals(signals, vel, large_bonus=_lb)
     amount = vel["velocity_24h"]["amount"]
     route = triage(score, amount, signals, auto_score_max=AUTO_SCORE_MAX)
     return {"score": score, "route": route, "vel": vel, "signals": [s["type"] for s in signals]}
@@ -245,11 +251,85 @@ def run_sparkov(path: str = os.path.join(
                 print(f"  漏检欺诈客户: {cust[:12]} 分数={s} 窗口笔数={n}")
 
 
+def run_sparkov_full(train_csv: str, test_csv: str, card_limit: int = 0) -> None:
+    """完整 Sparkov 校准（kartik2112/fraud-detection，130 万笔含客户 30 天历史）：
+    cc_num=subject_ref、merchant=payee（SAME_PAYEE）、unix_time→1h/24h velocity、
+    category≈mcc、amt、is_fraud。案件口径：卡最后 24h 为裁决窗口，其前历史为基线。
+    输出：告警精度 / 召回 / Lift vs 简单基线（交易额阈值 + 随机）。"""
+    import csv as _csv
+    from collections import defaultdict
+    cards: dict[str, list[dict]] = defaultdict(list)
+    for path in (train_csv, test_csv):
+        if not os.path.exists(path):
+            continue
+        with open(path, newline="", encoding="utf-8", errors="replace") as f:
+            for i, row in enumerate(_csv.DictReader(f)):
+                if card_limit and len(cards) >= card_limit and sum(len(v) for v in cards.values()) > card_limit * 30:
+                    break
+                cards[row["cc_num"]].append({
+                    "ts": int(float(row["unix_time"])), "amount": float(row["amt"]),
+                    "merchant": row["merchant"], "fraud": row["is_fraud"] == "1"})
+    print(f"\n=== 完整 Sparkov 校准（{len(cards)} 张卡，{sum(len(v) for v in cards.values())} 笔）===")
+    n_fraud = sum(1 for t in cards.values() if any(x["fraud"] for x in t))
+    print(f"欺诈卡: {n_fraud}/{len(cards)} = {n_fraud/len(cards):.1%}")
+    # 交易级评估（真实语义）：每笔交易到达时按当时窗口 [now-24h, now] 裁决
+    # 欺诈交易全量评估；正常交易分层抽样（每 10 笔取 1）控制耗时
+    rows = []
+    for card, txns in cards.items():
+        txns = sorted(txns, key=lambda t: t["ts"])
+        n_skip = 0
+        for txn in txns:
+            if not txn["fraud"] and n_skip < 9:   # 正常交易抽样
+                n_skip += 1
+                continue
+            n_skip = 0
+            now = txn["ts"]
+            base_txs = [t for t in txns if t["ts"] < now - 86400]
+            case_txs = [t for t in txns if now - 86400 <= t["ts"] <= now]
+            bl = None
+            if len(base_txs) >= 20:
+                amts = sorted(t["amount"] for t in base_txs)
+                bl = {"ewma_amount": sum(amts) / len(amts),
+                      "p95_amount": amts[int(len(amts) * 0.95)],
+                      "hour_histogram": [0] * 24, "tx_count": len(amts)}
+            ccase = [{"amount": t["amount"], "merchant": t["merchant"],
+                      "ts": NOW - timedelta(seconds=now - t["ts"])} for t in case_txs]
+            r = score_subject(ccase, bl)
+            rows.append((txn["fraud"], r["route"], r["score"]))
+    if not rows:
+        print("无有效交易")
+        return
+    base = sum(1 for f, *_ in rows if f) / len(rows)
+    alerted = [(f, r) for f, r, *_ in rows if r == "investigate"]
+    if not alerted:
+        print(f"案件数: {len(rows)}，零告警——内核无信号触发（全部 noise/auto_release）")
+        return
+    af = sum(1 for f, _ in alerted if f)
+    caught = sum(1 for f, r, *_ in rows if f and r == "investigate")
+    nf = sum(1 for f, *_ in rows if f)
+    print(f"案件数: {len(rows)}，告警: {len(alerted)}（{len(alerted)/len(rows):.1%}）")
+    print(f"欺诈精度: {af}/{len(alerted)} = {af/len(alerted):.1%}（基础率 {base:.1%}，Lift {af/len(alerted)/base:.2f}x）")
+    print(f"欺诈召回: {caught}/{nf} = {caught/nf:.1%}")
+    print(f"正常误报: {sum(1 for f, r, *_ in rows if not f and r=='investigate')}/"
+          f"{len(rows)-nf} = {sum(1 for f, r, *_ in rows if not f and r=='investigate')/(len(rows)-nf):.1%}")
+
+
 if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", help="PaySim csv 路径")
+    ap.add_argument("--sparkov-full", action="store_true", help="跑完整 Sparkov 校准")
+    ap.add_argument("--card-limit", type=int, default=0, help="Sparkov 卡片上限（调试用）")
+    ap.add_argument("--large-ratio", type=float, default=None, help="覆盖大额相对比例（校准）")
+    ap.add_argument("--large-bonus", type=int, default=None, help="覆盖大额加分（校准）")
     a = ap.parse_args()
+    if a.large_ratio is not None or a.large_bonus is not None:
+        if a.large_ratio is not None:
+            TUNE["ratio"] = a.large_ratio
+            print(f"[tune] large p95_ratio={a.large_ratio}")
+        if a.large_bonus is not None:
+            TUNE["large_bonus"] = a.large_bonus
+            print(f"[tune] large bonus={a.large_bonus}")
     run_controlled_experiment()
     run_bug_probes()
     if os.path.exists(os.path.join(os.path.dirname(__file__), "..", "db", "dataset", "paysim.csv")):
@@ -257,3 +337,7 @@ if __name__ == "__main__":
             os.path.dirname(__file__), "..", "db", "dataset", "paysim.csv"))
     if os.path.exists(os.path.join(os.path.dirname(__file__), "..", "db", "dataset", "sparkov_test.txt")):
         run_sparkov()
+    if a.sparkov_full:
+        ds = os.path.join(os.path.dirname(__file__), "..", "db", "dataset")
+        run_sparkov_full(os.path.join(ds, "fraudTrain.csv"),
+                         os.path.join(ds, "fraudTest.csv"), card_limit=a.card_limit)

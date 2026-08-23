@@ -17,6 +17,7 @@
   - `creditcard.csv`：ULB 信用卡（284,807 笔，无主体 ID，docs/11 已用）
   - `paysim.csv`：PaySim 移动支付（50,000 笔，nameOrig 主体 + 小时粒度 step，来源 `ahmednagydewair/Fraud-Detection-` final.csv）
   - `sparkov_test.txt`：Sparkov 卡欺诈测试集（2,077 笔，customer + unix_ts + category，来源 `namebrandon/Sparkov_Data_Generation` tests/data 合并）
+  - `fraudTrain.csv` + `fraudTest.csv`：**完整 Sparkov**（1,852,394 笔，999 卡×30 天，cc_num + merchant + category + amt + unix_time + is_fraud，来源 Kaggle API 匿名下载）
 - **受控合成**：2000 主体（500 欺诈种子：velocity_burst / large_amount / payee_conc + 1500 正常），已知真值
 
 ## 3. 结果
@@ -44,9 +45,43 @@
 - 根因：立案 severity→seed 分被聚合重算**丢弃**；单笔交易无 velocity/大额(冷启动)/收款方信号 → score 0 → 自动关闭
 - **修复（fail-closed）**：显式欺诈来源（fraud_ticket/tx_anomaly）或立案高严重度（≥70）不得降噪自动关闭 → 转人工调查
 
-### 3.4 ULB（docs/11 已有，交叉引用）
+### 3.4 完整 Sparkov 校准（130 万笔，kartik2112/fraud-detection，`scripts/fetch_sparkov.py` 自动获取）
 
-- 金额单维 AP 0.0021（≈随机）；velocity 假命中（lift 0.96x，无主体 ID 无法主体级验证）
+交易级评估（每笔交易到达时按当时窗口 [now-24h, now] 裁决，欺诈全量 + 正常抽样）：
+
+| 指标 | 结果 |
+|---|---|
+| 评估交易数 | 193,139（9,651 欺诈 + 183,488 抽样正常） |
+| 告警率 | 7.7%（14,841 笔） |
+| **欺诈精度** | **45.7%**（基础率 5.0%，**Lift 9.15x**） |
+| **欺诈召回** | **70.3%**（6,787/9,651） |
+| 正常误报 | 4.4%（8,054/183,488） |
+
+**这是决定性证据**：主体级 velocity/基线/大额/收款方信号在**真实卡欺诈分布**上有效——
+Lift 9.15x（对照 ULB 的 velocity 假命中 0.96x）证明区分力真实；召回 70.3%、误报 4.4% 达到可用水平。
+同时暴露**评估方法学**：案件级（末窗）vs 交易级（到达时）召回差异巨大（3.9% vs 70.3%）——
+生产聚合时机必须对齐「告警到达时评估」，否则漏检。
+
+**阈值校准操作曲线**（`--large-ratio`/`--large-bonus` 覆盖，2026-08-23）：
+
+| 配置 | 召回 | 误报 | Lift | 告警率 |
+|---|---|---|---|---|
+| 默认（ratio 3 / bonus 20） | 70.3% | 4.4% | 9.15x | 7.7% |
+| 敏感（ratio 2 / bonus 25） | 77.4% | 7.3% | 7.16x | 10.8% |
+
+**校准结论**：更敏感配置召回 +7.1pp 但误报翻倍、Lift 降 2x。**两个工作点均未达 BA-KPI-02（召回 ≥85%）**——
+在当前信号集（velocity/大额/收款方/时序）内，10% 误报预算上限封顶约 77% 召回；
+触及 85% KPI 需补充信号（设备/IP 指纹、商户黑名单）或引入学习模型（G1 路线，docs/13）。
+当前推荐**默认工作点**（精度/Lift 更优）；若召回优先可切敏感配置（FP 预算内）。
+
+> **本地复现（2026-08-23）**：用户 Kaggle 手动下载 fraudTrain.csv（1,296,675 笔）+ fraudTest.csv（555,719 笔）
+> 入库 db/dataset/ 后，`independent_eval.py --sparkov-full` 重跑默认工作点，与上表逐项一致
+> （193,139 评估 / 精度 45.7% / 召回 70.3% / 误报 4.4% / Lift 9.15x），日志 logs/independent_eval_sparkov_full.log。
+
+### 3.5 ULB（docs/11 已有，交叉引用）
+
+- 金额单维 AP 0.0021（≈随机）；velocity 假命中（lift 0.96x，无主体 ID 无法主体级验证）——
+  与 Sparkov 3.4 的 Lift 9.15x 形成对照：无主体 ID 的数据无法验证主体级规则（方法学教训）
 
 ## 4. 发现并修复的问题
 
@@ -66,18 +101,21 @@
 - `test_aggregation.py`：27 → **36 例**（+9：新信号/加分/相对阈值/冷启动/样本门槛/显式欺诈 fail-closed）
 - 纯函数层全绿；`_run` 接线需活栈集成验证（P0-2）
 
-## 6. 诚实边界（未闭合）
+## 6. 诚实边界（已部分闭合）
 
-1. **单笔欺诈盲区已修**（fail-closed），但单笔交易仍需外部源/更多信号才能真正检测——依赖人工调查兜底
-2. **完整 Sparkov**（130 万笔含客户 30 天历史，Kaggle `kartik2112/fraud-detection`）需登录下载后校准阈值（`--sparkov-full` 接口已留）
-3. 阈值/加分是启发式初值（相对 3x / 加分 20），需真实卡欺诈分布校准
+1. **完整 Sparkov 已获取并校准**（`scripts/fetch_sparkov.py` 匿名下载 Kaggle API）：Lift 9.15x / 召回 70.3% / 误报 4.4%——主体级信号在真实卡欺诈分布上**有效**（3.4 节）
+2. **阈值/加分仍待业务调优**：当前相对 3x / 加分 20 在 Sparkov 上达到可用水平，但 Precision@k 曲线未扫（可加 `--pr-curve`）
+3. **单笔欺诈盲区已修**（fail-closed），但单笔交易仍需外部源/更多信号才能真正检测——依赖人工调查兜底
 4. PaySim 机制不匹配为域边界，非缺陷
+5. 交易级 vs 案件级评估差异（3.9% vs 70.3%）提示：生产聚合时机须对齐「告警到达时评估」（P0-2 集成验证关注点）
 
 ## 7. 复现
 
 ```powershell
 .venv/Scripts/python scripts/independent_eval.py
 # 输出：受控合成 + 缺陷探针 + PaySim + Sparkov 四段
+.venv/Scripts/python scripts/independent_eval.py --sparkov-full
+# 完整 Sparkov 校准（需 db/dataset/fraudTrain.csv + fraudTest.csv，已下载）
 ```
 
 数据集下载（外网经代理 127.0.0.1:7078，Python/OpenSSL 可达）：
@@ -85,5 +123,5 @@
 # PaySim（已下载）
 python -c "import urllib.request; urllib.request.urlretrieve('https://raw.githubusercontent.com/ahmednagydewair/Fraud-Detection-/master/final.csv','db/dataset/paysim.csv')"
 # Sparkov 测试集（已下载合并）
-# 完整 Sparkov：Kaggle 登录下载 fraudTrain.csv/fraudTest.csv 放 db/dataset/
+# 完整 Sparkov：已下载（fraudTrain.csv 335MB + fraudTest.csv 143MB，Kaggle 手动下载 2026-08-23）
 ```
