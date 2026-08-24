@@ -7,7 +7,7 @@ TradeGuard · 交易风控中枢：AI 多 Agent 金融风控系统，五阶段�
 ## 目录结构
 
 ```
-services/web-api/          FastAPI 后端（API-W-01~30）：app/ 核心域 + skills/ 四内核 + tests/（351 例 = 350 例 2026-08-23 全量回归实证 + 1 例强外部信号闸门纯函数单测；新增用例待下次起栈全量回归坐实）
+services/web-api/          FastAPI 后端（API-W-01~30）：app/ 核心域 + skills/ 四内核 + tests/（33 文件 365 例，2026-08-23/24 全量回归实证全绿——含 F8-F12 信号校准 5 例与图/向量/RAG 批次 34 例；新增用例待下次全量回归坐实）
 services/mcp-core/         业务库 MCP（:8101，API-M 12 工具，处置执行唯一通道）
 services/mcp-external-mock/ 外部源模拟 MCP（:8102，征信/舆情/投诉/企业资质四契约源 + pyod 统计离群三算法（iforest/lof/ecod），共 7 工具，确定性播种；企业资质双轨：有厂商凭据走真实源，降级 mock）
 services/data-generator/   合成数据（PaySim 式分布，爆发簇近 1h 可触发 velocity）
@@ -27,7 +27,8 @@ scripts/                   start_all / demo_playbook / kpi_report / nacos_regist
 ```bash
 .venv/Scripts/python scripts/start_all.py               # 一键启动+数据通路自证（首选）：.env 凭证自举→拉起全栈→真实探活→数据就位（空库先读 db/export）→端到端取证核心 19 项，全绿 exit 0
 docker compose up -d --build          # 起全栈（postgres/rocketmq/nacos/higress/studio/mcp×2/web×2）
-.venv/Scripts/python -m pytest services/web-api/tests   # 全量回归（31 文件 351 例——350 例 08-23 实证 + 1 例新增纯函数单测；约 45 分钟；需先起栈）
+.venv/Scripts/python -m pytest services/web-api/tests   # 全量回归（33 文件 365 例——2026-08-23/24 实证全绿；约 50 分钟；需先起栈）
+
 .venv/Scripts/python scripts/demo_playbook.py           # 演示=测试复现，D1~D3 三个场景，目标 3/3
 .venv/Scripts/python scripts/kpi_report.py              # KPI 报告重生成（全量/演示范围分列判定）
 cd web-portal && npm run build                          # 前端构建
@@ -45,7 +46,7 @@ docker compose exec postgres psql -U postgres -d tradeguard
   19 事件 / 22 迁移。改迁移必须同步：state_machine + db/init 白名单 + 03 §9.2 + openapi 事件枚举 + 08 数据字典。
 - **事件闭环**：扁平信封 `{case_id, trace_id, occurred_at, event, actor, payload}`。
   进程内总线必达 + RocketMQ 尽力而为；EventWorker DB 轮询主力（2s，仅 REGISTERED 且非 TEST 源，单飞锁，
-  失败有限重试，耗尽驻车 DLQ：processing_deadletter + E-WORKER-DLQ，人工经 /api/deadletter 复位，LoopEngine BA-BR-22）。
+  失败有限重试，耗尽驻车 DLQ：processing_deadletter + E-WORKER-DLQ，人工经 /api/v1/deadletter 复位，LoopEngine BA-BR-22）。
   `TG_EVENT_WORKER` 代码缺省 OFF、compose 显式 on——**测试环境绝不能开**（会抢跑用例造成 flake）。
 - **双守护**：应用层状态机 + DB 触发器。写路径 `repositories.transition` 事务内
   `set_config('tg.actor', ...)` → `trg_case_actor_gate` 按 actor 前缀拦截（human:* 才许五对人类迁移）。
@@ -64,9 +65,9 @@ docker compose exec postgres psql -U postgres -d tradeguard
   mcp-core 在码 12 工具 + external 7 工具（契约 4 + pyod 3），零未编号工具（新增工具必须回写 07 §5 编号）。
 - **安全基线（R-37）**：`.env`（gitignore）为唯一凭据源——仓库只提交 CHANGE_ME 模板
   （.env.example / secrets/*.example），start_all 缺失时自动生成随机强凭据；compose `${VAR:?}`
-  fail-fast 拒绝缺凭据启动。web-api 全量 `/api` 过 TG_API_TOKEN bearer 守卫（app/api_guards.py，
-  仅 `/api/health` 豁免、SSE 也鉴权、`secrets.compare_digest` 恒时比较、api.request/api.denied
-  落审计）；门户 nginx envsubst 注入令牌，浏览器零改动——**脚本探活 /api 必须从
+  fail-fast 拒绝缺凭据启动。web-api 全量 `/api/v1` 过 TG_API_TOKEN bearer 守卫（app/api_guards.py，
+  仅 `/api/v1/health` 豁免、SSE 也鉴权、`secrets.compare_digest` 恒时比较、api.request/api.denied
+  落审计）；门户 nginx envsubst 注入令牌，浏览器零改动——**脚本探活 /api/v1 必须从
   env/.env 装载令牌随行**（higress_routes/demo_playbook 已示范），否则 401。
   全部宿主端口仅绑 127.0.0.1；CORS 走 `TG_CORS_ORIGINS` 白名单。
   守卫取 `request.scope["path"]`（路由同源，防 Host 头污染绕过——CVE-2026-48710，
