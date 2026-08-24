@@ -39,7 +39,7 @@ degradation-paths: 核验不一致反向处置+P0 升级, 反向处置被拒 ROL
 4. **超时守护**：scan_verification_overdue 十分钟未核验审计提醒 + VerificationOverdue 事件（BA-BR-08，web-api lifespan 30s 轮询，NOT EXISTS 幂等）；
 5. **报告**：audit_report 落 DA-T-05（claim 前缀"审计报告："）+ 审计 verification.run（含 trace_id）。
 
-落地入口：API-W-19 `/api/cases/{case_id}/verify`（body.exec_id）。
+落地入口：API-W-19 `/api/v1/cases/{case_id}/verify`（body.exec_id）。
 
 ## 验收锚点
 

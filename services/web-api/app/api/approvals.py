@@ -7,7 +7,7 @@ from ..schemas import DecideIn
 from ..skills.disposition import DispositionStateError
 from .common import operator_from_header
 
-router = APIRouter(prefix="/api/approvals", tags=["approvals"])
+router = APIRouter(prefix="/approvals", tags=["approvals"])
 
 
 @router.get("")

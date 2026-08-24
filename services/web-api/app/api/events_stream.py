@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 router = APIRouter(tags=["events"])
 
 
-@router.get("/api/events/stream")
+@router.get("/events/stream")
 async def event_stream(request: Request):
     """API-W-14：SSE 推送领域事件（03 §9.2 消息体 Schema）"""
     bus = request.app.state.publisher

@@ -1,9 +1,9 @@
 """TradeGuard web-api 并发冒烟压测（R-45 性能基线，可复现）。
 
 三层负载画像（读路径，无脏数据风险）：
-  L1 /api/health      框架/事件循环基线（免鉴权、无 DB）
-  L2 /api/cases       单表分页读（asyncpg 连接池 + 鉴权中间件）
-  L3 /api/approvals   join 聚合读（审批单 × 案件主表，FIFO 排序）
+  L1 /api/v1/health      框架/事件循环基线（免鉴权、无 DB）
+  L2 /api/v1/cases       单表分页读（asyncpg 连接池 + 鉴权中间件）
+  L3 /api/v1/approvals   join 聚合读（审批单 × 案件主表，FIFO 排序）
 
 梯度：并发 10/50/100，每档固定请求数（默认 300），统计 P50/P95/P99/RPS/错误数。
 用法：
@@ -36,9 +36,9 @@ def _token() -> str:
 
 
 TARGETS = [
-    ("L1 /api/health（框架基线，无 DB）", "GET", "/api/health", None, False),
-    ("L2 /api/cases（单表分页读）", "GET", "/api/cases?page=1&size=20", None, True),
-    ("L3 /api/approvals（join 聚合读）", "GET", "/api/approvals", None, True),
+    ("L1 /api/v1/health（框架基线，无 DB）", "GET", "/api/v1/health", None, False),
+    ("L2 /api/v1/cases（单表分页读）", "GET", "/api/v1/cases?page=1&size=20", None, True),
+    ("L3 /api/v1/approvals（join 聚合读）", "GET", "/api/v1/approvals", None, True),
 ]
 GRADIENT = (10, 50, 100)
 

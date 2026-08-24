@@ -60,7 +60,7 @@ The **core loop runs deterministically without any LLM key**. Configure `secrets
 
 - `.env` / `secrets/` never committed; only `CHANGE_ME` templates in-repo
 - All host ports bound to `127.0.0.1` only
-- Every `/api` call requires `Authorization: Bearer <TG_API_TOKEN>` (only `/api/health` exempt; portal nginx injects the token transparently)
+- Every `/api/v1` call requires `Authorization: Bearer <TG_API_TOKEN>` (only `/api/v1/health` exempt; portal nginx injects the token transparently)
 - Constant-time token comparison; audit logging on every write, including denials
 
 ## Repository Map

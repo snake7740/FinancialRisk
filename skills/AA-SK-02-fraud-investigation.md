@@ -45,7 +45,7 @@ depth-limit: 图扩展 2 跳上限（防组合爆炸）
 5. **证据固化**：调查结论经 API-M-12 `record_case_evidence` insert DA-T-05（只增，同 claim+source_ref 幂等）；审计 investigation.complete（actor=AA-AG-03，含 trace_id）；
 6. **移交**：`InvestigationCompleted` → PENDING_APPROVAL（定性仍须人工审批，02 §3.3）。
 
-落地入口：API-W-18 `/api/cases/{case_id}/investigate`（web-api main.py 装配 InvestigationService）。
+落地入口：API-W-18 `/api/v1/cases/{case_id}/investigate`（web-api main.py 装配 InvestigationService）。
 
 ## 验收锚点
 

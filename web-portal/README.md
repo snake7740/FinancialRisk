@@ -13,8 +13,8 @@
 src/
 ├─ api.js        # 契约层：API-W-01~15/17~19/21~22 全量声明（20 个编号注释在案），
 │                # 函数名对齐 openapi operationId + 统一错误信封解包（detail.code/message）
-│                # W-14 SSE：subscribeCaseEvents → EventSource('/api/events/stream')
-│                # W-20 Trace：getTraces → /api/observability/traces
+│                # W-14 SSE：subscribeCaseEvents → EventSource('/api/v1/events/stream')
+│                # W-20 Trace：getTraces → /api/v1/observability/traces
 │                # W-16 阈值配置为后端契约（PUT 经测试/场景追溯验证），门户暂不设管理页
 ├─ labels.js     # 业务语汇层：12 状态/21 事件/处置动作/路由结论/审计动作的中文范围
 │                #   + 字段名翻译 + 错误码人性化提示（friendlyError），页面文案统一走此层，

@@ -147,8 +147,3 @@ def next_state(current: CaseState, event: CaseEvent, actor: str) -> CaseState:
 
 def allowed_events(current: CaseState) -> list[CaseEvent]:
     return [ev for (st, ev) in _INDEX if st == current]
-    return t.target
-
-
-def allowed_events(current: CaseState) -> list[CaseEvent]:
-    return [ev for (st, ev) in _INDEX if st == current]

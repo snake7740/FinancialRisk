@@ -37,7 +37,7 @@ degradation-paths: 向量化失败不回滚发布可重试, 检索无命中返�
 4. **人工门控**：发布仅 human:* 可置 published——应用层守卫 + 事务内 `set_config('tg.actor')` + DB 触发器 kb_human_gate 三重守护（DA-INV-06，绕过直置被拒 E-KB-HUMAN-GATE）；
 5. **向量化**：publish_and_index 发布后定长 200 字切块，确定性哈希 embedding（字符一/二/三元组→1024维 L2 归一）写 kb_embedding（ON CONFLICT DO NOTHING，tg_web 仅 INSERT 权限）；检索 SIMILARITY_MIN=0.22，仅 published 可见；向量化失败不回滚发布，申请单保留可重试。
 
-落地入口：API-W-12 `/api/kb/applications/{doc_id}/publish`（委托 publish_and_index）。
+落地入口：API-W-12 `/api/v1/kb/applications/{doc_id}/publish`（委托 publish_and_index）。
 
 ## 验收锚点
 

@@ -7,7 +7,7 @@ from .common import operator_from_header
 router = APIRouter(tags=["alerts"])
 
 
-@router.post("/api/alerts", status_code=202)
+@router.post("/alerts", status_code=202)
 async def create_alert(request: Request, body: AlertIn,
                        x_operator: str | None = Header(None)):
     """API-W-01：演示触发入口 → 立案（DA-T-03）+ 审计（DA-T-08）+ 发布 CaseRegistered

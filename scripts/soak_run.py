@@ -41,9 +41,9 @@ class _SoakResult:
 
 
 TARGETS = [
-    ("L1 /api/health", "/api/health", False),
-    ("L2 /api/cases", "/api/cases?page=1&size=20", True),
-    ("L3 /api/approvals", "/api/approvals", True),
+    ("L1 /api/v1/health", "/api/v1/health", False),
+    ("L2 /api/v1/cases", "/api/v1/cases?page=1&size=20", True),
+    ("L3 /api/v1/approvals", "/api/v1/approvals", True),
 ]
 
 

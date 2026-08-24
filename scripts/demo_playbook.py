@@ -10,7 +10,7 @@
      disposition_record.status='failed' 模拟）→ 核验不一致 → 反向处置回滚
      （C1 逆动作对授权）→ P0 升级人工 → 复核 conclusion=release 申诉成立归档
 
-契约要点（v1.4.4）：POST /api/alerts 返回 202；severity 为枚举 low|medium|high；
+契约要点（v1.4.4）：POST /api/v1/alerts 返回 202；severity 为枚举 low|medium|high；
 审批决策体 {decision:"approve"|"reject", opinion}；复核体 {conclusion, opinion}；
 列表分页 {total|items}。人机边界（02 §3.3）：人类动作一律经真实 HTTP API
 （localhost:8200，门户同路径）；Agent 侧处置提交经确定性内核直调（等价 API-M
@@ -144,10 +144,10 @@ async def seed_subject(app, list_flag: str, txs: list[tuple[float, int]], subjec
 
 async def register_case(client: httpx.AsyncClient, scenario: str, subject: str,
                         severity: str) -> str:
-    r = await client.post(f"{BASE}/api/alerts", headers=headers(),
+    r = await client.post(f"{BASE}/api/v1/alerts", headers=headers(),
                           json={"subject_ref": subject, "source_type": "demo_script",
                                 "severity": severity})
-    step(scenario, 1, f"POST /api/alerts 告警受理立案（severity={severity}，契约 202）",
+    step(scenario, 1, f"POST /api/v1/alerts 告警受理立案（severity={severity}，契约 202）",
          r.status_code == 202, f"status={r.status_code}")
     return r.json()["case_id"]
 
@@ -158,7 +158,7 @@ async def wait_status(client: httpx.AsyncClient, case_id: str, want: str,
     deadline = time.monotonic() + timeout
     last = "?"
     while time.monotonic() < deadline:
-        r = await client.get(f"{BASE}/api/cases/{case_id}", headers=headers())
+        r = await client.get(f"{BASE}/api/v1/cases/{case_id}", headers=headers())
         if r.status_code == 200:
             last = r.json().get("status")
             if last == want:
@@ -168,12 +168,12 @@ async def wait_status(client: httpx.AsyncClient, case_id: str, want: str,
 
 
 async def audit_of(client: httpx.AsyncClient, case_id: str) -> list[dict]:
-    r = await client.get(f"{BASE}/api/audit/{case_id}", headers=headers())
+    r = await client.get(f"{BASE}/api/v1/audit/{case_id}", headers=headers())
     return r.json().get("items", []) if r.status_code == 200 else []
 
 
 async def traces_of(client: httpx.AsyncClient, case_id: str) -> list[dict]:
-    r = await client.get(f"{BASE}/api/observability/traces", params={"case_id": case_id},
+    r = await client.get(f"{BASE}/api/v1/observability/traces", params={"case_id": case_id},
                          headers=headers())
     return r.json().get("spans", []) if r.status_code == 200 else []
 
@@ -208,7 +208,7 @@ async def d1_low_risk_auto_release(client, app):
     step("D1", 3, "审计链含自动通道准入依据（BA-BR-01，risk_score<40 且 amount<5000）",
          any("自动通道准入" in a.get("basis", "") for a in audit), f"audit={len(audit)} 条")
 
-    r = await client.get(f"{BASE}/api/cases/{case_id}/dispositions", headers=headers())
+    r = await client.get(f"{BASE}/api/v1/cases/{case_id}/dispositions", headers=headers())
     items = r.json().get("items", [])
     step("D1", 4, "处置凭证落库 action=release（API-W-22，DA-T-06）",
          len(items) == 1 and items[0]["action"] == "release"
@@ -236,7 +236,7 @@ async def d2_investigate_freeze_approve(client, app, web):
     step("D2", 3, "聚合审计含转调查依据（中/高风险分段）",
          any("转调查" in a.get("basis", "") for a in audit), f"audit={len(audit)} 条")
 
-    r = await client.post(f"{BASE}/api/cases/{case_id}/investigate", headers=headers())
+    r = await client.post(f"{BASE}/api/v1/cases/{case_id}/investigate", headers=headers())
     inv = r.json()
     step("D2", 4, "AA-SK-02 调查完成：假设定性 + 证据固化 + 移交审批",
          r.status_code == 200 and inv.get("case_status") == "PENDING_APPROVAL"
@@ -249,13 +249,13 @@ async def d2_investigate_freeze_approve(client, app, web):
          gate.get("route") == "approval_required" and gate.get("code") == "E-DISP-AUTH",
          f"approval_id={gate.get('approval_id')}")
 
-    r = await client.get(f"{BASE}/api/approvals", headers=headers("human:approver"))
+    r = await client.get(f"{BASE}/api/v1/approvals", headers=headers("human:approver"))
     queued = [a for a in r.json().get("items", []) if a["approval_id"] == gate["approval_id"]]
     step("D2", 6, "审批门户可见待决工单且展示请求处置（API-W-08，requested_action）",
          len(queued) == 1 and queued[0].get("requested_action") == "freeze",
          f"requested_action={queued[0].get('requested_action') if queued else '-'}")
 
-    r = await client.post(f"{BASE}/api/approvals/{gate['approval_id']}/decide",
+    r = await client.post(f"{BASE}/api/v1/approvals/{gate['approval_id']}/decide",
                           headers=headers("human:approver"),
                           json={"decision": "approve",
                                 "opinion": "证据充分，同意冻结（演示 D2）"})
@@ -264,7 +264,7 @@ async def d2_investigate_freeze_approve(client, app, web):
          r.status_code == 200 and dec.get("route") == "executed"
          and dec.get("case_status") == "DISPOSED", f"exec_id={dec.get('exec_id')}")
 
-    r = await client.post(f"{BASE}/api/cases/{case_id}/verify", headers=headers(),
+    r = await client.post(f"{BASE}/api/v1/cases/{case_id}/verify", headers=headers(),
                           json={"exec_id": dec["exec_id"]})
     ver = r.json()
     step("D2", 8, "AA-SK-04 核验一致 → 归档（含复盘入库申请，US-E6-03）",
@@ -297,10 +297,10 @@ async def d3_false_positive_rollback(client, app, web):
     status = await wait_status(client, case_id, "INVESTIGATING", timeout=30)
     step("D3", 2, "worker 聚合自动转调查（投诉信号 + velocity 簇 ≥70 线）",
          status == "INVESTIGATING", f"status={status}")
-    await client.post(f"{BASE}/api/cases/{case_id}/investigate", headers=headers())
+    await client.post(f"{BASE}/api/v1/cases/{case_id}/investigate", headers=headers())
     svc = await _disposition_service(web)
     gate = await svc.submit(case_id, "freeze", None, f"{case_id}:freeze")
-    r = await client.post(f"{BASE}/api/approvals/{gate['approval_id']}/decide",
+    r = await client.post(f"{BASE}/api/v1/approvals/{gate['approval_id']}/decide",
                           headers=headers("human:approver"),
                           json={"decision": "approve",
                                 "opinion": "同意冻结（演示 D3，后续证实误报）"})
@@ -313,7 +313,7 @@ async def d3_false_positive_rollback(client, app, web):
     await app.execute("UPDATE disposition_record SET status='failed' WHERE exec_id=$1", exec_id)
     step("D3", 4, "故障注入：下游回报 disposition status=failed", True)
 
-    r = await client.post(f"{BASE}/api/cases/{case_id}/verify", headers=headers(),
+    r = await client.post(f"{BASE}/api/v1/cases/{case_id}/verify", headers=headers(),
                           json={"exec_id": exec_id})
     ver = r.json()
     step("D3", 5, "AA-SK-04 核验不一致 → 反向处置回滚 → 升级 P0 转人工",
@@ -327,7 +327,7 @@ async def d3_false_positive_rollback(client, app, web):
          len(rows) == 2 and rows[1]["idempotency_key"].endswith(":rollback")
          and rows[1]["status"] == "executed", f"records={len(rows)}")
 
-    r = await client.post(f"{BASE}/api/cases/{case_id}/review",
+    r = await client.post(f"{BASE}/api/v1/cases/{case_id}/review",
                           headers=headers("human:risk_officer"),
                           json={"conclusion": "release",
                                 "opinion": "持卡人申诉成立，证实误报，排除欺诈归档（演示 D3）"})
@@ -345,8 +345,8 @@ async def main():
     print("TradeGuard 演示剧本（US-E7-05，v1.4.4 契约）：演示=测试回放，全部合成数据")
     print(f"API 基址：{BASE}")
     async with httpx.AsyncClient(timeout=30.0) as client:
-        r = await client.get(f"{BASE}/api/health")
-        step("SYS", 0, "web-api 探活 /api/health", r.status_code == 200)
+        r = await client.get(f"{BASE}/api/v1/health")
+        step("SYS", 0, "web-api 探活 /api/v1/health", r.status_code == 200)
         web = await asyncpg.create_pool(WEB_DSN, min_size=1, max_size=4)
         app = await asyncpg.create_pool(APP_DSN, min_size=1, max_size=2)
         try:

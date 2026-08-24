@@ -44,7 +44,7 @@ async def main() -> str:
                 raise RuntimeError(f"案件未按预期转调查：status={status}")
 
             # 值班员在门户可自行完成的等价动作（API-W-18）
-            r = await client.post(f"{BASE}/api/cases/{case_id}/investigate",
+            r = await client.post(f"{BASE}/api/v1/cases/{case_id}/investigate",
                                   headers=headers())
             inv_status = r.json().get("case_status")
 

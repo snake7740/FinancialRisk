@@ -9,15 +9,14 @@ from ..core.state_machine import CaseEvent, InvalidTransition
 from ..repositories import OptimisticLockError
 from ..schemas import DispositionIn, ReopenIn, ReviewIn, VerifyIn
 from ..skills.aggregation import AggregationStateError
-from ..skills.case_governance import (AGING_HOURS_DEFAULT, aging_breach,
-                                      aging_hours, priority_tier)
+from ..skills.case_governance import AGING_HOURS_DEFAULT, aging_breach, aging_hours, priority_tier
 from ..skills.disposition import DispositionStateError
 from ..skills.investigation import InvestigationStateError
 from ..skills.narrative import build_case_narrative
 from ..skills.verification import VerificationStateError
 from .common import operator_from_header
 
-router = APIRouter(prefix="/api/cases", tags=["cases"])
+router = APIRouter(prefix="/cases", tags=["cases"])
 
 
 @router.get("")

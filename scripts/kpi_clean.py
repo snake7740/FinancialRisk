@@ -4,10 +4,10 @@
 识别特征（立案来源审计 + 主体档案双维度，与写入路径一一对应）：
   A. source=TEST 注册案件：tests 直调 repo.register(source_type="TEST")，
      审计 basis 记 'source=TEST,...'（含 test_matrix_sc04 自建 account 的案件）；
-  B. 直插案件：绕过 /api/alerts 无 case.register 审计，且主体无 account 档案
+  B. 直插案件：绕过 /api/v1/alerts 无 case.register 审计，且主体无 account 档案
      （test_multi_role_flow 直插 INVESTIGATING 等）。业务流必经 API-W-01 立案
      审计，"无注册审计"即非业务通道；
-  C. 漏标立案：经 /api/alerts 但主体无 account 档案（tests _alert 不传
+  C. 漏标立案：经 /api/v1/alerts 但主体无 account 档案（tests _alert 不传
      source_type 落 demo_script 缺省，AlertIn 白名单无 TEST 故无法显式打标）。
      真实门户立案主体必从账户表选取（有档案），剧本主体有 demo 交易（有档案），
      故"注册来源任意 + 无档案"即可判测试残留。

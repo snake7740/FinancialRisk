@@ -40,7 +40,7 @@
 漂移即红，杜绝「文档与代码脱节、测试数夸大」。
 
 消费侧（运行时注册表）：web-api `app/skills/loader.py` 以同源解析规则在运行时装载
-全部 AA-SK 包并校验 entrypoint 可导入，经 `GET /api/skills`（API-W-24）对外暴露
+全部 AA-SK 包并校验 entrypoint 可导入，经 `GET /api/v1/skills`（API-W-24）对外暴露
 元数据与降级路径——第三方 Agent/门户无需翻源码即可发现与分派；坏包不阻断
 （loadable=false + error 留痕）。
 

@@ -332,8 +332,8 @@ def wait_healthy_services(timeout: float = 240):
                       ("mcp-external-mock", "http://localhost:8102/mcp/")):
         ok, ev = wait_http(url, timeout, allow_any_http=True)
         record(f"{name} 就绪", ok, ev)
-    ok, ev = wait_http(f"{API}/api/health", timeout, need_json_key='"status":"UP"')
-    record("web-api 就绪(/api/health UP)", ok, ev)
+    ok, ev = wait_http(f"{API}/api/v1/health", timeout, need_json_key='"status":"UP"')
+    record("web-api 就绪(/api/v1/health UP)", ok, ev)
     ok, ev = wait_http("http://localhost:8300/", timeout)
     record("web-portal 就绪", ok, ev)
     ok, ev = wait_http("http://localhost:3000/", timeout, allow_any_http=True)
@@ -449,21 +449,21 @@ async def verify_data_path():
     async with httpx.AsyncClient(timeout=10, headers=headers()) as c:
         try:
             # C1 直连健康（四组件全 UP）
-            r = await c.get(f"{API}/api/health"); j = r.json()
+            r = await c.get(f"{API}/api/v1/health"); j = r.json()
             record("C1 web-api 直连健康", r.status_code == 200 and j.get("status") == "UP",
                    f"components={j.get('components')}")
             # C2 网关转发健康（Higress→web-api）
-            r = await c.get(f"{GATEWAY}/api/health")
-            record("C2 Higress 网关转发 /api/health", r.status_code == 200, f"status={r.status_code}")
+            r = await c.get(f"{GATEWAY}/api/v1/health")
+            record("C2 Higress 网关转发 /api/v1/health", r.status_code == 200, f"status={r.status_code}")
             # C3 网关读真实数据
-            r = await c.get(f"{GATEWAY}/api/cases", params={"page": 1, "page_size": 1})
+            r = await c.get(f"{GATEWAY}/api/v1/cases", params={"page": 1, "page_size": 1})
             ok = r.status_code == 200 and isinstance(r.json().get("total"), int)
             record("C3 经网关读取真实案件数据", ok, f"total={r.json().get('total')}")
             # C4 门户经网关的 /api（nginx→higress→web-api 真链路）
-            r = await c.get("http://localhost:8300/api/health")
+            r = await c.get("http://localhost:8300/api/v1/health")
             record("C4 门户 :8300/api 经网关可达", r.status_code == 200, f"status={r.status_code}")
             # C5 Nacos 阈值经 web-api 快照可读（SC-06 接线证据）
-            r = await c.get(f"{API}/api/config/thresholds")
+            r = await c.get(f"{API}/api/v1/config/thresholds")
             record("C5 Nacos 阈值快照可读", r.status_code == 200,
                    f"keys={len(r.json().get('values', {})) if r.status_code == 200 else 'n/a'},"
                    f" source={r.json().get('source') if r.status_code == 200 else 'n/a'}")
@@ -475,33 +475,33 @@ async def verify_data_path():
             await app.execute("INSERT INTO transaction (tx_id, account_hash, amount, mcc, channel, ts) "
                               "VALUES ($1,$2,800.0,'5411','CNP',$3)",
                               f"sa-{uuid.uuid4().hex[:12]}", subject, now - timedelta(minutes=10))
-            r = await c.post(f"{API}/api/alerts",
+            r = await c.post(f"{API}/api/v1/alerts",
                              json={"subject_ref": subject, "source_type": "demo_script",
                                    "severity": "low"})
             okc = r.status_code == 202
-            record("C6 POST /api/alerts 立案(202)", okc, f"status={r.status_code}")
+            record("C6 POST /api/v1/alerts 立案(202)", okc, f"status={r.status_code}")
             if not okc:
                 return
             case_id = r.json()["case_id"]
             status, deadline = "?", time.monotonic() + 30
             while time.monotonic() < deadline:
-                rr = await c.get(f"{API}/api/cases/{case_id}")
+                rr = await c.get(f"{API}/api/v1/cases/{case_id}")
                 if rr.status_code == 200:
                     status = rr.json().get("status")
                     if status == "DISPOSED":
                         break
                 await asyncio.sleep(1)
             record("C7 EventWorker 自动推进至 DISPOSED", status == "DISPOSED", f"status={status}")
-            ra = await c.get(f"{API}/api/audit/{case_id}")
+            ra = await c.get(f"{API}/api/v1/audit/{case_id}")
             audit = ra.json().get("items", []) if ra.status_code == 200 else []
             has_gate = any("自动通道准入" in a.get("basis", "") for a in audit)
-            rd = await c.get(f"{API}/api/cases/{case_id}/dispositions")
+            rd = await c.get(f"{API}/api/v1/cases/{case_id}/dispositions")
             disp = rd.json().get("items", []) if rd.status_code == 200 else []
             okd = len(disp) == 1 and disp[0].get("action") == "release" \
                 and disp[0].get("status") == "executed"
             record("C8 审计链含自动通道准入 + 处置凭证 release/executed", has_gate and okd,
                    f"audit={len(audit)} 条, disposition={len(disp)} 条")
-            rt = await c.get(f"{API}/api/observability/traces", params={"case_id": case_id})
+            rt = await c.get(f"{API}/api/v1/observability/traces", params={"case_id": case_id})
             spans = rt.json().get("spans", []) if rt.status_code == 200 else []
             record("C9 技能 span 落库可回放(AA-SK-01)",
                    any(s.get("skill_id") == "AA-SK-01" for s in spans), f"spans={len(spans)}")

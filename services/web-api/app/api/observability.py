@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """API-W-20 技能执行 Trace 回放（US-E7-04 可观测，04 §7）
 
-GET /api/observability/traces —— 从 JSONL 留痕文件回放最近 span
+GET /api/v1/observability/traces —— 从 JSONL 留痕文件回放最近 span
 （跨重启可读），供门户观测页与离线评估脚本消费；trace_id=case_id
 与 AgentScope Studio（as-studio:3000）的 Agent 侧观测关联。
 """
@@ -9,7 +9,7 @@ from fastapi import APIRouter, Query
 
 from ..core.tracing import load_spans
 
-router = APIRouter(prefix="/api/observability", tags=["系统"])
+router = APIRouter(prefix="/observability", tags=["系统"])
 
 
 @router.get("/traces")

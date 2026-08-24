@@ -6,7 +6,7 @@
 """
 from fastapi import APIRouter, Query, Request
 
-router = APIRouter(prefix="/api/demo", tags=["演示"])
+router = APIRouter(prefix="/demo", tags=["演示"])
 
 
 @router.get("/subjects")

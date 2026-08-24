@@ -4,7 +4,7 @@
 语义对齐 OpenTelemetry span：trace_id（案件链路）+ 业务属性
 （case_id/agent_id/skill_id）写入 span attribute。双通道落地：
 1. JSONL 追加文件（容器内 logs/traces.jsonl，路径经 TG_TRACES_FILE 可配），
-   供 /api/observability/traces 回放与离线评估脚本（scripts/kpi_report.py）消费；
+   供 /api/v1/observability/traces 回放与离线评估脚本（scripts/kpi_report.py）消费；
 2. OTLP/HTTP 直推 AgentScope Studio（TG_OTLP_ENDPOINT，如 http://as-studio:3000，
    端点 /v1/traces 实测接受标准 OTLP JSON）——best-effort：上报失败仅降级
    JSONL 单通道，不阻断业务链路（观测面故障永不影响处置面）。

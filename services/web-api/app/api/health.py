@@ -49,7 +49,7 @@ def _http_alive(url: str, timeout: float = 2.0) -> str:
         return "DOWN"
 
 
-@router.get("/api/health")
+@router.get("/health")
 async def health(request: Request):
     pg, mq, core, ext = await asyncio.gather(
         _check_pg(request.app.state.pool),

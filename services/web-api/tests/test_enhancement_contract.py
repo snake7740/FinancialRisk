@@ -74,7 +74,7 @@ def client():
 
 
 def test_precheck_schema_not_found(client):
-    r = client.get("/api/audit/CASE-NOT-EXIST/precheck")
+    r = client.get("/api/v1/audit/CASE-NOT-EXIST/precheck")
     assert r.status_code == 200 and r.json()["code"] == "E-NOT-FOUND"
 
 
@@ -94,7 +94,7 @@ def test_precheck_schema_items(client):
     import asyncio
     asyncio.run(_seed())
 
-    r = client.get(f"/api/audit/{case_id}/precheck")
+    r = client.get(f"/api/v1/audit/{case_id}/precheck")
     assert r.status_code == 200
     body = r.json()
     assert set(body) >= {"case_id", "status", "items", "passed"}

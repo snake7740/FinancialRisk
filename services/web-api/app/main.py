@@ -35,6 +35,7 @@ from .api import (
     observability,
     skills,
 )
+from .api.common import API_V1_PREFIX
 from .api_guards import apply_api_guards
 from .core.config_service import ConfigService
 from .core.event_worker import EventWorker, SingleFlight, worker_enabled
@@ -238,7 +239,7 @@ def create_app() -> FastAPI:
             return JSONResponse(status_code=404, content={
                 "code": "E-NOT-FOUND",
                 "message": f"接口路径不存在：{path}（请核对 OpenAPI 契约；"
-                           f"事件流为 /api/events/stream，案件事件回放为 /api/audit/{{case_id}}）",
+                           f"事件流为 /api/v1/events/stream，案件事件回放为 /api/v1/audit/{{case_id}}）",
             })
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail},
                             headers=getattr(exc, "headers", None))
@@ -263,7 +264,8 @@ def create_app() -> FastAPI:
         skills,
         demo,
     ):
-        app.include_router(module.router)
+        # 全部 REST 端点统一挂载于 /api/v1（API_V1_PREFIX 单源，R-51）
+        app.include_router(module.router, prefix=API_V1_PREFIX)
     return apply_api_guards(
         app
     )  # US-E7-01：bearer 鉴权 + 写操作审计（池由 lifespan 注入）

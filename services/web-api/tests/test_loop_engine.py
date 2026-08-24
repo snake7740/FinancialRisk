@@ -368,7 +368,7 @@ def api_client():
 
 async def test_deadletter_retry_agent_refused(api_client):
     """人工门：agent: 自声明复位 → 409 E-HUMAN-ONLY（环不得自清失败归宿）"""
-    r = api_client.post("/api/deadletter/CASE-ANY/retry",
+    r = api_client.post("/api/v1/deadletter/CASE-ANY/retry",
                         headers={"X-Operator": "agent:AA-AG-04"})
     assert r.status_code == 409
     assert r.json()["detail"]["code"] == "E-HUMAN-ONLY"
@@ -378,11 +378,11 @@ async def test_deadletter_retry_role_gate_and_oncall_reset(pool, api_client):
     """角色门：审计员越权复位 → 403 E-FORBIDDEN-ROLE；值班员复位驻车行放行"""
     cid = f"DLQ-{uuid.uuid4().hex[:12]}"
     await deadletter_record(pool, cid, "aggregation", RuntimeError("x"), 9)
-    r = api_client.post(f"/api/deadletter/{cid}/retry",
+    r = api_client.post(f"/api/v1/deadletter/{cid}/retry",
                         headers={"X-Operator": urllib.parse.quote("合规审计员")})
     assert r.status_code == 403
     assert r.json()["detail"]["code"] == "E-FORBIDDEN-ROLE"
-    r = api_client.post(f"/api/deadletter/{cid}/retry",
+    r = api_client.post(f"/api/v1/deadletter/{cid}/retry",
                         headers={"X-Operator": urllib.parse.quote("风控值班员")})
     assert r.status_code == 200 and r.json()["ok"] is True
     row = await pool.fetchrow(

@@ -35,10 +35,10 @@
 
 | Story | 描述 | 验收标准 | 点 |
 | --- | --- | --- | --- |
-| US-E1-01 | docker compose 一键拉起中间件（PolarDB/RocketMQ/Nacos/Higress），healthcheck 依赖顺序就绪 | `/api/health` 返回 UP（API-W-15） | 3 |
+| US-E1-01 | docker compose 一键拉起中间件（PolarDB/RocketMQ/Nacos/Higress），healthcheck 依赖顺序就绪 | `/api/v1/health` 返回 UP（API-W-15） | 3 |
 | US-E1-02 | AgentTeams 官方脚本安装 + Manager/5 Worker 创建（身份 Prompt 按 02 §3） | Matrix 房间可开、Manager 可分派 | 5 |
 | US-E1-03 | Nacos 注册：MCP/Skill 元数据 + BA-BR 阈值动态配置（SC-06 前置） | 配置变更不重启生效 | 3 |
-| US-E1-04 | backup.sh 备份脚本 + 恢复演练（04 §9） | 恢复后 `/api/cases` 数据一致 | 2 |
+| US-E1-04 | backup.sh 备份脚本 + 恢复演练（04 §9） | 恢复后 `/api/v1/cases` 数据一致 | 2 |
 
 > **Sprint 0 执行记录（2026-08-13 实测）**：US-E1-01 ✅（10 容器全 Up，5 healthcheck healthy，`/api/health` UP + 立案落库）；US-E1-02 基础设施 ✅（AgentTeams Manager/Matrix/MinIO/内置 Higress 安装就绪并接入 tradeguard-net，控制台 <http://localhost:18088；5> Worker 创建待真实 LLM Key）；US-E1-04 备份 ✅（dump 产出，恢复演练 Sprint 1 补全）；US-E1-03 排入 Sprint 1。部署坑位见 04 §3 实测备注与 scripts/rocketmq-init.md。
 >
@@ -167,34 +167,34 @@
 
 | 编号 | 接口 | 方法 | 页面/用途 | 场景载体 |
 | --- | --- | --- | --- | --- |
-| API-W-01 | `/api/alerts` | POST | 告警受理/演示触发（AA-CL-01） | SC-01~04 入口 |
-| API-W-02 | `/api/cases` | GET | 事件列表 | — |
-| API-W-03 | `/api/cases/{case_id}` | GET | 事件详情（含共享状态） | — |
-| API-W-04 | `/api/cases/{case_id}/signals` | GET | 信号清单 | SC-04 |
-| API-W-05 | `/api/cases/{case_id}/graph` | GET | 关联网络图谱 | BA-BR-06 |
-| API-W-06 | `/api/cases/{case_id}/evidence` | GET | 证据链 | BA-BR-03 |
-| API-W-07 | `/api/cases/{case_id}/review` | POST | 中风险人工复核 | SC-10 |
-| API-W-08 | `/api/approvals` | GET | 待审批队列 | SC-02 |
-| API-W-09 | `/api/approvals/{approval_id}/decide` | POST | 批准/驳回 | SC-02/03/09 |
-| API-W-10 | `/api/audit/{case_id}` | GET | 审计链追溯 | SC-08 |
-| API-W-11 | `/api/kb/applications` | GET | 入库申请列表 | SC-05 |
-| API-W-12 | `/api/kb/applications/{doc_id}/publish` | POST | 确认发布 | SC-05 |
-| API-W-13 | `/api/kb/applications/{doc_id}/reject` | POST | 驳回申请 | SC-05 |
-| API-W-14 | `/api/events/stream` | GET(SSE) | 领域事件实时推送 | 全体演示 |
-| API-W-15 | `/api/health` | GET | 健康检查 | US-E1-01 |
-| API-W-16 | `/api/config/thresholds` | GET/PUT | 阈值配置（Nacos 热加载） | US-E1-03 |
-| API-W-17 | `/api/cases/{case_id}/aggregate` | POST | 触发信号聚合（AA-SK-01） | SC-01/SC-11 |
-| API-W-18 | `/api/cases/{case_id}/investigate` | POST | 触发欺诈调查（AA-SK-02） | US-E4-01~03 |
-| API-W-19 | `/api/cases/{case_id}/verify` | POST | 触发结果核验（AA-SK-04） | US-E6-01/02 |
-| API-W-20 | `/api/observability/traces` | GET | 技能 span 追溯（可观测取证） | US-E7-04 |
-| API-W-21 | `/api/demo/subjects` | GET | 演示触发候选主体（无在办案件的账户，limit 1-50；severity 过滤：high→名单主体/low→干净主体，R-46） | US-E7-05 |
-| API-W-22 | `/api/cases/{case_id}/dispositions` | GET | 处置凭证列表（receipt 反序列化，核验/审计取证） | US-E6-01/02 |
-| API-W-25 | `/api/deadletter` | GET | LoopEngine DLQ 驻车清单（失败归宿可见性，parked_only 缺省 true） | US-E13/SC-19 |
-| API-W-26 | `/api/deadletter/{case_id}/retry` | POST | DLQ 人工复位放行（双重门控：角色白名单 + human_only，环不得自清） | US-E13/SC-19 |
-| API-W-27 | `/api/kb/ask` | POST | B 端知识问答（仅引用已发布知识，doc_id 引用对齐；未命中声明无先例；人工角色门 + kb.ask 留痕） | US-E14/SC-22 |
-| API-W-28 | `/api/cases/queue` | GET | 案件优先级队列（风险分级 high/mid/low 派生 + aging 滞留/超期富化，br-26-aging-hours 热配置；归档不入队） | US-E17/SC-25 |
-| API-W-29 | `/api/cases/{case_id}/reopen` | POST | 归档复位（ARCHIVED→MANUAL_REVIEW human_only，事由必填；仅值班员/策略管理员，agent: 穿透 409） | US-E19/SC-27 |
-| API-W-30 | `/api/cases/{case_id}/narrative` | POST | 案件叙事草稿（证据链唯一素材五段装配，引用 token 对齐防幻觉；DRAFT 待人审 + 生成留痕；人工角色门） | US-E18/SC-26 |
+| API-W-01 | `/api/v1/alerts` | POST | 告警受理/演示触发（AA-CL-01） | SC-01~04 入口 |
+| API-W-02 | `/api/v1/cases` | GET | 事件列表 | — |
+| API-W-03 | `/api/v1/cases/{case_id}` | GET | 事件详情（含共享状态） | — |
+| API-W-04 | `/api/v1/cases/{case_id}/signals` | GET | 信号清单 | SC-04 |
+| API-W-05 | `/api/v1/cases/{case_id}/graph` | GET | 关联网络图谱 | BA-BR-06 |
+| API-W-06 | `/api/v1/cases/{case_id}/evidence` | GET | 证据链 | BA-BR-03 |
+| API-W-07 | `/api/v1/cases/{case_id}/review` | POST | 中风险人工复核 | SC-10 |
+| API-W-08 | `/api/v1/approvals` | GET | 待审批队列 | SC-02 |
+| API-W-09 | `/api/v1/approvals/{approval_id}/decide` | POST | 批准/驳回 | SC-02/03/09 |
+| API-W-10 | `/api/v1/audit/{case_id}` | GET | 审计链追溯 | SC-08 |
+| API-W-11 | `/api/v1/kb/applications` | GET | 入库申请列表 | SC-05 |
+| API-W-12 | `/api/v1/kb/applications/{doc_id}/publish` | POST | 确认发布 | SC-05 |
+| API-W-13 | `/api/v1/kb/applications/{doc_id}/reject` | POST | 驳回申请 | SC-05 |
+| API-W-14 | `/api/v1/events/stream` | GET(SSE) | 领域事件实时推送 | 全体演示 |
+| API-W-15 | `/api/v1/health` | GET | 健康检查 | US-E1-01 |
+| API-W-16 | `/api/v1/config/thresholds` | GET/PUT | 阈值配置（Nacos 热加载） | US-E1-03 |
+| API-W-17 | `/api/v1/cases/{case_id}/aggregate` | POST | 触发信号聚合（AA-SK-01） | SC-01/SC-11 |
+| API-W-18 | `/api/v1/cases/{case_id}/investigate` | POST | 触发欺诈调查（AA-SK-02） | US-E4-01~03 |
+| API-W-19 | `/api/v1/cases/{case_id}/verify` | POST | 触发结果核验（AA-SK-04） | US-E6-01/02 |
+| API-W-20 | `/api/v1/observability/traces` | GET | 技能 span 追溯（可观测取证） | US-E7-04 |
+| API-W-21 | `/api/v1/demo/subjects` | GET | 演示触发候选主体（无在办案件的账户，limit 1-50；severity 过滤：high→名单主体/low→干净主体，R-46） | US-E7-05 |
+| API-W-22 | `/api/v1/cases/{case_id}/dispositions` | GET | 处置凭证列表（receipt 反序列化，核验/审计取证） | US-E6-01/02 |
+| API-W-25 | `/api/v1/deadletter` | GET | LoopEngine DLQ 驻车清单（失败归宿可见性，parked_only 缺省 true） | US-E13/SC-19 |
+| API-W-26 | `/api/v1/deadletter/{case_id}/retry` | POST | DLQ 人工复位放行（双重门控：角色白名单 + human_only，环不得自清） | US-E13/SC-19 |
+| API-W-27 | `/api/v1/kb/ask` | POST | B 端知识问答（仅引用已发布知识，doc_id 引用对齐；未命中声明无先例；人工角色门 + kb.ask 留痕） | US-E14/SC-22 |
+| API-W-28 | `/api/v1/cases/queue` | GET | 案件优先级队列（风险分级 high/mid/low 派生 + aging 滞留/超期富化，br-26-aging-hours 热配置；归档不入队） | US-E17/SC-25 |
+| API-W-29 | `/api/v1/cases/{case_id}/reopen` | POST | 归档复位（ARCHIVED→MANUAL_REVIEW human_only，事由必填；仅值班员/策略管理员，agent: 穿透 409） | US-E19/SC-27 |
+| API-W-30 | `/api/v1/cases/{case_id}/narrative` | POST | 案件叙事草稿（证据链唯一素材五段装配，引用 token 对齐防幻觉；DRAFT 待人审 + 生成留痕；人工角色门） | US-E18/SC-26 |
 
 > **增强路线执行记录**：US-E13 LoopEngine 环设施（2026-08-20~21，docs/14 v1.3）：DA-T-16/17 两表 + EventWorker 有限重试驻车 + 双轮有界环 + 慢环归因，API-W-25/26 双重人工门，SC-19/20 绿。US-E14 RAG 深化（2026-08-21，docs/14 v1.4）：复盘升级结构化案例分析（verification._retrospective 四段）+ API-W-27 B 端问答 × AA-AG-06 知识助手 soul，SC-21/22 绿。US-E17~19 案件治理批次（2026-08-22，docs/14 v1.7，docs/09 v1.3 赛道对标三缺口闭合）：API-W-28 优先级队列（BA-BR-26）/API-W-30 叙事生成引用对齐（BA-BR-27，docs/13 D2）/API-W-29 归档复位（BA-BR-28），零新表零新态（1 条 human_only 迁移对 + 11-case-governance.sql 白名单/种子），SC-25~27 绿。
 

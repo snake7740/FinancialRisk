@@ -62,7 +62,7 @@ async def deadletter_record(pool, case_id: str, stage: str,
 
 
 async def deadletter_list(pool, parked_only: bool = True) -> list[dict[str, Any]]:
-    """DLQ 清单（人工可见性入口，/api/deadletter 数据源）"""
+    """DLQ 清单（人工可见性入口，/api/v1/deadletter 数据源）"""
     where = "WHERE parked" if parked_only else ""
     rows = await pool.fetch(
         f"""SELECT case_id, stage, error_class, error_msg, attempts, parked,

@@ -3,6 +3,10 @@ import urllib.parse
 
 from fastapi import HTTPException
 
+# API 版本前缀（单源）：全部 REST 端点挂载于 /api/v1/（行业版本化惯例，
+# 04 §10.1 契约面）。main.py 挂载、api_guards 守卫路径、openapi paths 同源。
+API_V1_PREFIX = "/api/v1"
+
 
 def todo(us: str, desc: str) -> HTTPException:
     """契约先行占位：端点已声明（openapi.yaml 同步），实现按 US 排期落地（07 §3）"""

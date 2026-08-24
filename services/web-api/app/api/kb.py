@@ -9,7 +9,7 @@ from ..schemas import KbAskIn, KbPublishIn
 from ..skills.knowledge import ask_kb, publish_and_index
 from .common import operator_from_header
 
-router = APIRouter(prefix="/api/kb", tags=["knowledge-base"])
+router = APIRouter(prefix="/kb", tags=["knowledge-base"])
 
 # AA-AG-06 知识助手的 B 端服务面（SC-22）：问答仅对已识别人类角色开放，
 # 问答记录可追责到人（BA-BR-23）；agent:/未识别调用方一律 403。

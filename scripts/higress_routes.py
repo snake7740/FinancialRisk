@@ -119,7 +119,7 @@ def write_into(cid, content, dest):
 
 def _api_token() -> str:
     """R-37：从进程环境/仓库根 .env（gitignore，start_all 自动生成）装载 TG_API_TOKEN。
-    web-api bearer 守卫（US-E7-01）生效后，网关探活 /api/cases 必须携令牌，
+    web-api bearer 守卫（US-E7-01）生效后，网关探活 /api/v1/cases 必须携令牌，
     否则 401 造成"路由重建假失败"。"""
     token = os.getenv("TG_API_TOKEN", "")
     if token and token != "CHANGE_ME":
@@ -176,18 +176,18 @@ def main():
         # 等待网关数据面就绪
         ok = False
         for _ in range(40):
-            code, _ = probe(args.addr + "/api/health", headers=hdrs)
+            code, _ = probe(args.addr + "/api/v1/health", headers=hdrs)
             if code == 200:
                 ok = True; break
             time.sleep(3)
         if not ok:
-            print("[higress] 重启后 /api/health 未达 200，请查 docker compose logs higress")
+            print("[higress] 重启后 /api/v1/health 未达 200，请查 docker compose logs higress")
             return 1
 
-    code, body = probe(args.addr + "/api/health", headers=hdrs)
-    print(f"[higress] {args.addr}/api/health -> {code} {body!r}")
-    code2, body2 = probe(args.addr + "/api/cases?page=1&page_size=1", headers=hdrs)
-    print(f"[higress] {args.addr}/api/cases -> {code2} {body2!r}")
+    code, body = probe(args.addr + "/api/v1/health", headers=hdrs)
+    print(f"[higress] {args.addr}/api/v1/health -> {code} {body!r}")
+    code2, body2 = probe(args.addr + "/api/v1/cases?page=1&page_size=1", headers=hdrs)
+    print(f"[higress] {args.addr}/api/v1/cases -> {code2} {body2!r}")
     if code == 200 and code2 == 200:
         print("RESULT: OK —— 网关已承载 web-api 业务流量（/api 路由生效）")
         return 0

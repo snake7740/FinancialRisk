@@ -4,7 +4,7 @@ export const ROLES = ['风控值班员', '风控审批官', '合规审计员', '
 
 export function currentRole() {
   const r = localStorage.getItem('tg-role')
-  return ROLES.includes(r) ? r : ROLES[0]   // 旧角色名残留时回退默认角色
+  return ROLES.includes(r) ? r : ROLES[0] // 旧角色名残留时回退默认角色
 }
 
 export function setRole(role) {

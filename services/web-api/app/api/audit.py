@@ -4,7 +4,7 @@ import json
 
 from fastapi import APIRouter, Request
 
-router = APIRouter(prefix="/api/audit", tags=["audit"])
+router = APIRouter(prefix="/audit", tags=["audit"])
 
 
 @router.get("/{case_id}")

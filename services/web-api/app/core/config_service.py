@@ -87,7 +87,7 @@ class ConfigService:
             await self._reload()
 
     async def reload(self) -> None:
-        """公共重载入口（PUT /api/config/thresholds 写库后即时生效，不等 5s 轮询）"""
+        """公共重载入口（PUT /api/v1/config/thresholds 写库后即时生效，不等 5s 轮询）"""
         await self._reload()
 
     async def publish(self, values: dict) -> bool:

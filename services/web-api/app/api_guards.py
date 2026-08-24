@@ -2,7 +2,7 @@
 """网关守卫：bearer 鉴权 + API 审计（US-E7-01，04 §10.1）
 
 鉴权策略：TG_API_TOKEN 配置时强制 Bearer 校验（每请求读取 env，支持热配置）；
-仅 /api/health 探活豁免（R-37：SSE 事件流纳入鉴权，令牌经门户 nginx 反代注入，
+仅 /api/v1/health 探活豁免（R-37：SSE 事件流纳入鉴权，令牌经门户 nginx 反代注入，
 前端无感知）；未配置 token 时开发直通（仅限测试进程，容器部署经 compose :? 强制注入）。
 比对采用 secrets.compare_digest 常量时间算法（R-37，消除时序旁路）。
 审计延伸（BA-BR-09）：写操作（POST/PUT/DELETE）落 audit_log action=api.request、
@@ -33,11 +33,11 @@ from urllib.parse import unquote
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .api.common import operator_from_header
+from .api.common import API_V1_PREFIX, operator_from_header
 
 logger = logging.getLogger("tradeguard.guards")
 WRITE_METHODS = ("POST", "PUT", "DELETE", "PATCH")
-EXEMPT_PATHS = ("/api/health",)   # R-37：SSE 纳入鉴权（门户 nginx 注入令牌），仅探活豁免
+EXEMPT_PATHS = (f"{API_V1_PREFIX}/health",)   # R-37：SSE 纳入鉴权（门户 nginx 注入令牌），仅探活豁免（R-51 版本前缀）
 
 # ---- 端点级角色门控（A0：03 §6 权限矩阵 × 01 §6 角色旅程的 API 层落地）----
 KNOWN_ACTOR_PREFIXES = ("human:", "agent:", "system:")
@@ -46,34 +46,34 @@ ALL_HUMAN_ROLES = frozenset({"风控值班员", "风控审批官", "合规审计
 # 前缀 → 允许角色集合（中文角色名与 web-portal role.js 同源；审批官兼系统阈值
 # 配置权，与 02-roles.sql tg_web 的 sys_config UPDATE 授权对齐）
 PATH_ROLE_RULES = (
-    (re.compile(r"^/api/cases/[^/]+/review$"),
+    (re.compile(rf"^{re.escape(API_V1_PREFIX)}/cases/[^/]+/review$"),
      {"风控审批官"}),
     # 归档复位为人工主导的案件治理操作（BA-BR-28）：值班员主案件运营、
     # 策略管理员主标准修订；agent: 穿透至端点 human_only 守卫 409 E-HUMAN-ONLY
-    (re.compile(r"^/api/cases/[^/]+/reopen$"),
+    (re.compile(rf"^{re.escape(API_V1_PREFIX)}/cases/[^/]+/reopen$"),
      {"风控值班员", "风控策略管理员"}),
-    (re.compile(r"^/api/kb/applications/[^/]+/(publish|reject)$"),
+    (re.compile(rf"^{re.escape(API_V1_PREFIX)}/kb/applications/[^/]+/(publish|reject)$"),
      {"风控策略管理员"}),
-    (re.compile(r"^/api/approvals/[^/]+/decide$"),
+    (re.compile(rf"^{re.escape(API_V1_PREFIX)}/approvals/[^/]+/decide$"),
      {"风控审批官", "风控策略管理员"}),
-    (re.compile(r"^/api/config"),
+    (re.compile(rf"^{re.escape(API_V1_PREFIX)}/config"),
      {"风控策略管理员", "风控审批官"}),
     # LoopEngine DLQ 复位为人工门（环不得自清失败归宿）：值班员运维主导，
     # 策略管理员兼环治理；agent: 穿透至端点 human_only 守卫 409 E-HUMAN-ONLY
-    (re.compile(r"^/api/deadletter/[^/]+/retry$"),
+    (re.compile(rf"^{re.escape(API_V1_PREFIX)}/deadletter/[^/]+/retry$"),
      {"风控值班员", "风控策略管理员"}),
     # 叙事生成（BA-BR-27）与知识问答（BA-BR-23）：对全部已识别人类角色开放，
     # 收编入中央 RBAC 与端点 NARRATIVE_ALLOWED_ROLES/ASK_ALLOWED_ROLES 同源，
     # 权限矩阵单源可审计；agent:/未识别调用方仍由端点人工门 403（语义分层不变）
-    (re.compile(r"^/api/cases/[^/]+/narrative$"),
+    (re.compile(rf"^{re.escape(API_V1_PREFIX)}/cases/[^/]+/narrative$"),
      ALL_HUMAN_ROLES),
-    (re.compile(r"^/api/kb/ask$"),
+    (re.compile(rf"^{re.escape(API_V1_PREFIX)}/kb/ask$"),
      ALL_HUMAN_ROLES),
 )
 # 人工环节写路径：已识别人类角色越权直接 403；agent: 自声明不在此拦截，
 # 穿透至端点 human_only 守卫返回 409 E-HUMAN-ONLY（语义分层：403=角色无权，
 # 409=业务门拒绝，与 07-case-actor-gate 行为对齐）
-HUMAN_ONLY_WRITE = re.compile(r"^/api/(cases/[^/]+/(review|reopen)"
+HUMAN_ONLY_WRITE = re.compile(rf"^{re.escape(API_V1_PREFIX)}/(cases/[^/]+/(review|reopen)"
                               r"|approvals/[^/]+/decide"
                               r"|kb/applications/[^/]+/(publish|reject))$")
 
@@ -115,7 +115,7 @@ async def _guard_middleware(request: Request, call_next):
     path = request.scope.get("path", "")
     # 1. bearer 鉴权（TG_API_TOKEN 每请求读取；仅探活豁免）
     token = os.getenv("TG_API_TOKEN")
-    if token and path.startswith("/api/") and path not in EXEMPT_PATHS:
+    if token and path.startswith(API_V1_PREFIX + "/") and path not in EXEMPT_PATHS:
         auth = request.headers.get("Authorization", "")
         expected = f"Bearer {token}"
         # R-37 复审收口：先 utf-8 编码再比较——compare_digest 对含非 ASCII 的 str
@@ -165,7 +165,7 @@ async def _guard_middleware(request: Request, call_next):
                      f"{request.method} {path} actor={actor_raw or '(空)'}", "api:anonymous")
     response = await call_next(request)
     # 2. 写操作审计（读操作不落痕，降低审计噪音）
-    if (request.method in WRITE_METHODS and path.startswith("/api/")
+    if (request.method in WRITE_METHODS and path.startswith(API_V1_PREFIX + "/")
             and request.app.state.pool is not None):
         try:
             actor = operator_from_header(request.headers.get("X-Operator"), "api:anonymous")

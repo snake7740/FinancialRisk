@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   description: |
     统一 OpenAPI 3.0 契约，覆盖两类接口：
-    1. web-api REST 接口（/api/**，供 web-portal 前端与演示调用，见 04 §10.1）；
+    1. web-api REST 接口（/api/v1/**，版本化前缀 R-51，供 web-portal 前端与演示调用，见 04 §10.1）；
     2. MCP 工具契约（AA-MCP-01/02 的 12+3 个工具，MCP 为 JSON-RPC 传输，
        其输入/输出 Schema 统一在 components.schemas 中以 x-mcp-tool 标注，
        与 REST 接口共用同一套组件，保证"所有接口统一 OpenAPI 3.0 规范"）。
@@ -25,7 +25,7 @@ security:
   - bearerAuth: []
 
 paths:
-  /api/health:
+  /api/v1/health:
     get:
       tags: [系统]
       operationId: health
@@ -44,7 +44,7 @@ paths:
                     type: object
                     additionalProperties: { type: string }
 
-  /api/alerts:
+  /api/v1/alerts:
     post:
       tags: [演示触发]
       operationId: submitAlert
@@ -69,7 +69,7 @@ paths:
                   status: { type: string, enum: [REGISTERED] }
         '400': { $ref: '#/components/responses/BadRequest' }
 
-  /api/demo/subjects:
+  /api/v1/demo/subjects:
     get:
       tags: [演示触发]
       operationId: listDemoSubjects
@@ -104,7 +104,7 @@ paths:
                         list_flag: { type: string, enum: [none, watch, gray, black] }
                         risk_level: { type: integer, minimum: 0, maximum: 5 }
 
-  /api/cases:
+  /api/v1/cases:
     get:
       tags: [事件工作台]
       operationId: listCases
@@ -127,7 +127,7 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/CaseSummary' }
 
-  /api/cases/queue:
+  /api/v1/cases/queue:
     get:
       tags: [事件工作台]
       operationId: caseQueue
@@ -159,7 +159,7 @@ paths:
                             aging_hours: { type: number }
                             aging_breach: { type: boolean }
 
-  /api/cases/{case_id}:
+  /api/v1/cases/{case_id}:
     get:
       tags: [事件工作台]
       operationId: getCase
@@ -174,7 +174,7 @@ paths:
               schema: { $ref: '#/components/schemas/CaseDetail' }
         '404': { $ref: '#/components/responses/NotFound' }
 
-  /api/cases/{case_id}/signals:
+  /api/v1/cases/{case_id}/signals:
     get:
       tags: [事件工作台]
       operationId: listSignals
@@ -190,7 +190,7 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/RiskSignal' }
 
-  /api/cases/{case_id}/aggregate:
+  /api/v1/cases/{case_id}/aggregate:
     post:
       tags: [事件工作台]
       operationId: aggregateCase
@@ -218,7 +218,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
-  /api/cases/{case_id}/evidence:
+  /api/v1/cases/{case_id}/evidence:
     get:
       tags: [事件工作台]
       operationId: listEvidence
@@ -234,7 +234,7 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/Evidence' }
 
-  /api/cases/{case_id}/dispositions:
+  /api/v1/cases/{case_id}/dispositions:
     get:
       tags: [事件工作台]
       operationId: listDispositions
@@ -255,7 +255,7 @@ paths:
                     items: { $ref: '#/components/schemas/Disposition' }
         '404': { $ref: '#/components/responses/NotFound' }
 
-  /api/cases/{case_id}/graph:
+  /api/v1/cases/{case_id}/graph:
     get:
       tags: [事件工作台]
       operationId: getRelatedGraph
@@ -270,7 +270,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/GraphResponse' }
 
-  /api/cases/{case_id}/review:
+  /api/v1/cases/{case_id}/review:
     post:
       tags: [事件工作台]
       operationId: submitReview
@@ -299,7 +299,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
-  /api/cases/{case_id}/reopen:
+  /api/v1/cases/{case_id}/reopen:
     post:
       tags: [事件工作台]
       operationId: reopenCase
@@ -331,7 +331,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
-  /api/cases/{case_id}/narrative:
+  /api/v1/cases/{case_id}/narrative:
     post:
       tags: [事件工作台]
       operationId: generateNarrative
@@ -353,7 +353,7 @@ paths:
           description: 非人工角色拒绝（E-FORBIDDEN-ROLE）
         '404': { $ref: '#/components/responses/NotFound' }
 
-  /api/cases/{case_id}/investigate:
+  /api/v1/cases/{case_id}/investigate:
     post:
       tags: [事件工作台]
       operationId: investigateCase
@@ -381,7 +381,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
-  /api/cases/{case_id}/disposition:
+  /api/v1/cases/{case_id}/disposition:
     post:
       tags: [事件工作台]
       operationId: submitDisposition
@@ -416,7 +416,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
   
-  /api/cases/{case_id}/verify:
+  /api/v1/cases/{case_id}/verify:
     post:
       tags: [事件工作台]
       operationId: verifyCase
@@ -454,7 +454,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
-  /api/approvals:
+  /api/v1/approvals:
     get:
       tags: [审批门户]
       operationId: listApprovals
@@ -470,7 +470,7 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/Approval' }
 
-  /api/approvals/{approval_id}/decide:
+  /api/v1/approvals/{approval_id}/decide:
     post:
       tags: [审批门户]
       operationId: decideApproval
@@ -497,7 +497,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
-  /api/audit/{case_id}:
+  /api/v1/audit/{case_id}:
     get:
       tags: [审计查询]
       operationId: getAuditTrail
@@ -513,7 +513,7 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/AuditRecord' }
 
-  /api/audit/{case_id}/precheck:
+  /api/v1/audit/{case_id}/precheck:
     get:
       tags: [审计查询]
       operationId: getAuditPrecheck
@@ -547,7 +547,7 @@ paths:
                         status: { type: string, enum: [ok, warn, fail] }
                         basis: { type: string }
 
-  /api/deadletter:
+  /api/v1/deadletter:
     get:
       tags: [LoopEngine]
       operationId: listDeadletter
@@ -586,7 +586,7 @@ paths:
                         resolved_by: { type: string, nullable: true, description: 复位人（human:*） }
                         resolved_at: { type: string, format: date-time, nullable: true }
 
-  /api/deadletter/{case_id}/retry:
+  /api/v1/deadletter/{case_id}/retry:
     post:
       tags: [LoopEngine]
       operationId: retryDeadletter
@@ -617,7 +617,7 @@ paths:
         '404':
           description: DLQ 无该案件记录（E-NOT-FOUND）
 
-  /api/kb/applications:
+  /api/v1/kb/applications:
     get:
       tags: [知识库后台]
       operationId: listKbApplications
@@ -631,7 +631,7 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/KbDocument' }
 
-  /api/kb/ask:
+  /api/v1/kb/ask:
     post:
       tags: [知识库后台]
       operationId: askKb
@@ -671,7 +671,7 @@ paths:
         '403':
           description: 非人工角色拒绝（E-FORBIDDEN-ROLE）
 
-  /api/kb/applications/{doc_id}/publish:
+  /api/v1/kb/applications/{doc_id}/publish:
     post:
       tags: [知识库后台]
       operationId: publishKbDocument
@@ -702,7 +702,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
-  /api/kb/applications/{doc_id}/reject:
+  /api/v1/kb/applications/{doc_id}/reject:
     post:
       tags: [知识库后台]
       operationId: rejectKbDocument
@@ -725,7 +725,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/KbDocument' }
 
-  /api/events/stream:
+  /api/v1/events/stream:
     get:
       tags: [实时推送]
       operationId: eventStream
@@ -742,7 +742,7 @@ paths:
             text/event-stream:
               schema: { $ref: '#/components/schemas/SseEvent' }
 
-  /api/config/thresholds:
+  /api/v1/config/thresholds:
     get:
       tags: [系统]
       operationId: getThresholdConfig
@@ -807,7 +807,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
 
-  /api/observability/traces:
+  /api/v1/observability/traces:
     get:
       tags: [系统]
       operationId: getTraces
@@ -837,7 +837,7 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/TraceSpan' }
 
-  /api/skills:
+  /api/v1/skills:
     get:
       tags: [系统]
       operationId: listSkills
@@ -860,7 +860,7 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/SkillSpec' }
 
-  /api/skills/{name}:
+  /api/v1/skills/{name}:
     get:
       tags: [系统]
       operationId: getSkill
@@ -1242,7 +1242,7 @@ components:
         E-INV-HYPOTHESIS/E-REVIEW-DEBATE/E-KB-DECAY/E-OUTCOME-FOLLOW 为 docs/14
         增强事件（B3/C1/E1/C2）：均为留痕/观测类，不驱动状态迁移。
         E-WORKER-DLQ 为 LoopEngine 环设施事件：聚合环重试累计达 DLQ 上限驻车
-        时发出（可见性入口 /api/deadletter），不驱动状态迁移。
+        时发出（可见性入口 /api/v1/deadletter），不驱动状态迁移。
       properties:
         event:
           type: string

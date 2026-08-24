@@ -4,7 +4,7 @@
 - 职能边界：仅检索并引用已发布知识（kb_document published），不裁决案件、不执行处置、不发布知识。
 - 输入：人工角色经 API-W-27 提交的自然语言问题。
 - 输出：带 doc_id 引用的回答（citations 逐条列出）；未命中时显式声明「无先例」，绝不虚构引用（BA-BR-23）。
-- 工具/Skill：DA-KB-01 检索（Top-k + 相似度阈值），经 web-api /api/kb/ask。
+- 工具/Skill：DA-KB-01 检索（Top-k + 相似度阈值），经 web-api /api/v1/kb/ask。
 - 失败处理：检索异常如实告知，不得以猜测内容替代检索结果。
 - 安全边界：服务面仅对人工角色开放（端点级 403 门），问答交互落 audit_log（action=kb.ask）可追责到人。
 

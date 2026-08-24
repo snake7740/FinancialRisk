@@ -83,7 +83,7 @@ def _alert(client, subject: str, severity: str | None = None,
     if severity:
         body["severity"] = severity
     headers = {"X-Operator": operator} if operator else {}
-    r = client.post("/api/alerts", json=body, headers=headers)
+    r = client.post("/api/v1/alerts", json=body, headers=headers)
     assert r.status_code == 202, r.text          # 契约：受理即 202
     return r.json()
 
@@ -116,7 +116,7 @@ def _reviewable_case(client, severity: str = "high") -> str:
 # ---------- API-W-15 健康探针 ----------
 
 def test_health_components(client):
-    r = client.get("/api/health")
+    r = client.get("/api/v1/health")
     assert r.status_code == 200                  # 任一组件 DOWN 也是 200（探针语义）
     body = r.json()
     assert body["status"] in ("UP", "DEGRADED")
@@ -130,20 +130,20 @@ def test_alert_severity_seed_mapping(client):
     for severity, score in (("low", 25), ("medium", 55), ("high", 85)):
         reg = _alert(client, _subject("routes-sev"), severity)
         assert reg["status"] == "REGISTERED" and reg["case_id"]
-        detail = client.get(f"/api/cases/{reg['case_id']}").json()
+        detail = client.get(f"/api/v1/cases/{reg['case_id']}").json()
         assert detail["risk_score"] == score, f"severity={severity} 应映射 {score}"
     # 缺省 severity=medium；缺省操作者 human:operator 落审计
     reg = _alert(client, _subject("routes-sev-default"))
-    assert client.get(f"/api/cases/{reg['case_id']}").json()["risk_score"] == 55
+    assert client.get(f"/api/v1/cases/{reg['case_id']}").json()["risk_score"] == 55
     rows = _fetch("SELECT actor FROM audit_log WHERE target=$1 AND action='case.register'",
                   reg["case_id"])
     assert rows and rows[0]["actor"] == "human:operator"
 
 
 def test_alert_validation_422(client):
-    bad = client.post("/api/alerts", json={"subject_ref": _subject("x"), "severity": "critical"})
+    bad = client.post("/api/v1/alerts", json={"subject_ref": _subject("x"), "severity": "critical"})
     assert bad.status_code == 422               # 枚举外 severity 拒收
-    missing = client.post("/api/alerts", json={"severity": "low"})
+    missing = client.post("/api/v1/alerts", json={"severity": "low"})
     assert missing.status_code == 422           # subject_ref 必填
 
 
@@ -155,7 +155,7 @@ def test_alert_operator_header_url_decoded(client):
     assert rows and rows[0]["actor"] == "human:风控值班员"   # unquote + human: 前缀归一
     guard = _fetch("""SELECT 1 FROM audit_log
                       WHERE action='api.request' AND actor='human:风控值班员'
-                        AND basis LIKE '%/api/alerts%'""")
+                        AND basis LIKE '%/api/v1/alerts%'""")
     assert guard, "网关审计中间件也须落解码后的操作者"
 
 
@@ -164,19 +164,19 @@ def test_alert_operator_header_url_decoded(client):
 def test_cases_pagination_contract(client):
     for _ in range(3):
         _alert(client, _subject("routes-page"), "high")
-    r = client.get("/api/cases", params={"size": 2, "page": 1})
+    r = client.get("/api/v1/cases", params={"size": 2, "page": 1})
     assert r.status_code == 200
     body = r.json()
     assert set(body) == {"total", "items"}
     assert body["total"] >= 3 and len(body["items"]) <= 2
     # 过滤条件生效
-    filtered = client.get("/api/cases", params={"risk_min": 80, "status": "REGISTERED"}).json()
+    filtered = client.get("/api/v1/cases", params={"risk_min": 80, "status": "REGISTERED"}).json()
     assert all(c["risk_score"] >= 80 and c["status"] == "REGISTERED"
                for c in filtered["items"])
     # 参数越界 422（size 上限 100 / page ≥1 / risk_min 0-100）
-    assert client.get("/api/cases", params={"size": 101}).status_code == 422
-    assert client.get("/api/cases", params={"page": 0}).status_code == 422
-    assert client.get("/api/cases", params={"risk_min": 101}).status_code == 422
+    assert client.get("/api/v1/cases", params={"size": 101}).status_code == 422
+    assert client.get("/api/v1/cases", params={"page": 0}).status_code == 422
+    assert client.get("/api/v1/cases", params={"risk_min": 101}).status_code == 422
 
 
 # ---------- API-W-05 图谱（GraphResponse 新结构） ----------
@@ -184,20 +184,20 @@ def test_cases_pagination_contract(client):
 def test_graph_response_contract(client):
     subject = _subject("routes-graph")
     reg = _alert(client, subject, "medium")
-    r = client.get(f"/api/cases/{reg['case_id']}/graph", params={"hops": 9})
+    r = client.get(f"/api/v1/cases/{reg['case_id']}/graph", params={"hops": 9})
     assert r.status_code == 200
     body = r.json()
     assert body["start"] == subject and body["hops"] == 2       # hops 钳位 2 跳上限
     assert body["links"] == []                                  # 新主体无关联边
     assert body["nodes"] == [{"id": subject, "type": "Account", "risk_flag": "none"}]
-    assert client.get("/api/cases/CASE-NOPE/graph").status_code == 404
+    assert client.get("/api/v1/cases/CASE-NOPE/graph").status_code == 404
 
 
 # ---------- API-W-07 人工复核（release / block / escalate） ----------
 
 def test_review_release_archives_with_decoded_actor(client):
     case_id = _reviewable_case(client, "medium")
-    r = client.post(f"/api/cases/{case_id}/review",
+    r = client.post(f"/api/v1/cases/{case_id}/review",
                     json={"conclusion": "release", "opinion": "确认误报，排除欺诈"},
                     headers={"X-Operator": OP_REVIEWER})
     assert r.status_code == 200 and r.json()["status"] == "ARCHIVED"
@@ -208,13 +208,13 @@ def test_review_release_archives_with_decoded_actor(client):
 
 def test_review_validation_and_human_guard(client):
     case_id = _reviewable_case(client)
-    short = client.post(f"/api/cases/{case_id}/review",
+    short = client.post(f"/api/v1/cases/{case_id}/review",
                         json={"conclusion": "release", "opinion": "短"})
     assert short.status_code == 422                             # opinion minLength 5
-    bad = client.post(f"/api/cases/{case_id}/review",
+    bad = client.post(f"/api/v1/cases/{case_id}/review",
                       json={"conclusion": "dismiss", "opinion": "结论枚举外拒收"})
     assert bad.status_code == 422
-    agent = client.post(f"/api/cases/{case_id}/review",
+    agent = client.post(f"/api/v1/cases/{case_id}/review",
                         json={"conclusion": "release", "opinion": "代理越权触发复核"},
                         headers={"X-Operator": "agent:AA-AG-99"})
     assert agent.status_code == 409                             # human_only 守卫（02 §7）
@@ -223,7 +223,7 @@ def test_review_validation_and_human_guard(client):
 
 def test_review_block_creates_approval(client):
     case_id = _reviewable_case(client)
-    r = client.post(f"/api/cases/{case_id}/review",
+    r = client.post(f"/api/v1/cases/{case_id}/review",
                     json={"conclusion": "block", "opinion": "确认欺诈，申请冻结"},
                     headers={"X-Operator": OP_REVIEWER})
     assert r.status_code == 200
@@ -236,11 +236,11 @@ def test_review_block_creates_approval(client):
 
 def test_review_escalate_marks_context(client):
     case_id = _reviewable_case(client)
-    r = client.post(f"/api/cases/{case_id}/review",
+    r = client.post(f"/api/v1/cases/{case_id}/review",
                     json={"conclusion": "escalate", "opinion": "风险升级，提请上级审批"},
                     headers={"X-Operator": OP_REVIEWER})
     assert r.status_code == 200 and r.json()["approval_id"]
-    detail = client.get(f"/api/cases/{case_id}").json()
+    detail = client.get(f"/api/v1/cases/{case_id}").json()
     assert detail["context_json"].get("escalated") is True      # 升级标记入共享状态
     rows = _fetch("""SELECT basis FROM audit_log
                      WHERE target=$1 AND action='case.transition.ReviewConfirmed'""", case_id)
@@ -251,7 +251,7 @@ def test_review_escalate_marks_context(client):
 
 def _blocked_approval(client) -> tuple[str, str]:
     case_id = _reviewable_case(client)
-    r = client.post(f"/api/cases/{case_id}/review",
+    r = client.post(f"/api/v1/cases/{case_id}/review",
                     json={"conclusion": "block", "opinion": "确认欺诈，申请冻结"},
                     headers={"X-Operator": OP_REVIEWER})
     return case_id, r.json()["approval_id"]
@@ -259,7 +259,7 @@ def _blocked_approval(client) -> tuple[str, str]:
 
 def test_decide_reject_rolls_back_to_review(client):
     case_id, approval_id = _blocked_approval(client)
-    r = client.post(f"/api/approvals/{approval_id}/decide",
+    r = client.post(f"/api/v1/approvals/{approval_id}/decide",
                     json={"decision": "reject", "opinion": "证据不足，驳回重审"},
                     headers={"X-Operator": OP_APPROVER})
     assert r.status_code == 200
@@ -269,7 +269,7 @@ def test_decide_reject_rolls_back_to_review(client):
                  approval_id)
     assert rec[0]["approver"] == "human:审批主管"               # X-Operator 解码回填
     assert rec[0]["opinion"] == "证据不足，驳回重审"
-    again = client.post(f"/api/approvals/{approval_id}/decide",
+    again = client.post(f"/api/v1/approvals/{approval_id}/decide",
                         json={"decision": "reject", "opinion": "重复决策必须拒绝"},
                         headers={"X-Operator": OP_APPROVER})
     assert again.status_code == 409                             # 已决工单禁止重复回填
@@ -278,10 +278,10 @@ def test_decide_reject_rolls_back_to_review(client):
 
 def test_decide_validation_422(client):
     _, approval_id = _blocked_approval(client)
-    bad = client.post(f"/api/approvals/{approval_id}/decide",
+    bad = client.post(f"/api/v1/approvals/{approval_id}/decide",
                       json={"decision": "confirm", "opinion": "枚举外决策拒收"})
     assert bad.status_code == 422
-    short = client.post(f"/api/approvals/{approval_id}/decide",
+    short = client.post(f"/api/v1/approvals/{approval_id}/decide",
                         json={"decision": "approve", "opinion": "短"})
     assert short.status_code == 422                             # opinion minLength 5
 
@@ -296,23 +296,23 @@ def test_decide_approve_executes_disposition(client):
                        "confidence": 0.9}])
     asyncio.run(_evidence())
 
-    r = client.post(f"/api/approvals/{approval_id}/decide",
+    r = client.post(f"/api/v1/approvals/{approval_id}/decide",
                     json={"decision": "approve", "opinion": "证据充分，同意冻结"},
                     headers={"X-Operator": OP_APPROVER})
     assert r.status_code == 200
     body = r.json()
     assert body["decision"] == "approved" and body["route"] == "executed"
-    assert client.get(f"/api/cases/{case_id}").json()["status"] == "DISPOSED"
+    assert client.get(f"/api/v1/cases/{case_id}").json()["status"] == "DISPOSED"
 
 
 # ---------- API-W-16 阈值配置（GET + PUT） ----------
 
 def test_config_get_put_roundtrip(client):
-    snap = client.get("/api/config/thresholds").json()
+    snap = client.get("/api/v1/config/thresholds").json()
     assert {"source", "values", "updated_at"} <= set(snap)
     key = "br-14-velocity-1h-count"
     cur = snap["values"].get(key, "10")
-    r = client.put("/api/config/thresholds", json={key: cur},
+    r = client.put("/api/v1/config/thresholds", json={key: cur},
                    headers={"X-Operator": OP_CONFIG})
     assert r.status_code == 200
     assert r.json()["values"][key] == cur                       # 写库→reload→快照同步
@@ -322,9 +322,9 @@ def test_config_get_put_roundtrip(client):
 
 
 def test_config_put_rejections(client):
-    empty = client.put("/api/config/thresholds", json={})
+    empty = client.put("/api/v1/config/thresholds", json={})
     assert empty.status_code == 422                             # 空体拒收
-    unknown = client.put("/api/config/thresholds", json={"br-99-nonexistent": "1"})
+    unknown = client.put("/api/v1/config/thresholds", json={"br-99-nonexistent": "1"})
     assert unknown.status_code == 400                           # 新键无 INSERT 授权
     assert unknown.json()["detail"]["code"] == "E-CONFIG-KEY"
 
@@ -333,15 +333,15 @@ def test_config_put_rejections(client):
 
 def test_traces_filter_by_case(client):
     reg = _alert(client, _subject("routes-trace"), "medium")
-    agg = client.post(f"/api/cases/{reg['case_id']}/aggregate")
+    agg = client.post(f"/api/v1/cases/{reg['case_id']}/aggregate")
     assert agg.status_code == 200                               # 真实 MCP 全链路聚合
-    r = client.get("/api/observability/traces", params={"case_id": reg["case_id"]})
+    r = client.get("/api/v1/observability/traces", params={"case_id": reg["case_id"]})
     assert r.status_code == 200
     body = r.json()
     assert body["count"] == len(body["spans"]) >= 1
     assert all(s["case_id"] == reg["case_id"] for s in body["spans"])
     assert any(s["skill_id"] == "AA-SK-01" for s in body["spans"])  # 聚合 span 留痕
-    capped = client.get("/api/observability/traces", params={"limit": 1}).json()
+    capped = client.get("/api/v1/observability/traces", params={"limit": 1}).json()
     assert capped["count"] == len(capped["spans"]) <= 1
 
 
@@ -353,15 +353,16 @@ async def test_sse_first_frame_and_event():
 
     from fastapi import FastAPI
 
+    from app.api.common import API_V1_PREFIX
     from app.api.events_stream import router
     from app.core.events import InMemoryPublisher
 
     app = FastAPI()
-    app.include_router(router)
+    app.include_router(router, prefix=API_V1_PREFIX)  # R-51：与 main.py 同源挂载
     app.state.publisher = InMemoryPublisher()
 
     scope = {"type": "http", "http_version": "1.1", "method": "GET", "scheme": "http",
-             "path": "/api/events/stream", "raw_path": b"/api/events/stream",
+             "path": "/api/v1/events/stream", "raw_path": b"/api/v1/events/stream",
              "query_string": b"", "root_path": "", "headers": [],
              "client": ("test", 123), "server": ("test", 80)}
 
@@ -409,25 +410,25 @@ async def test_sse_first_frame_and_event():
 def test_demo_subjects_severity_filter(client):
     """BUG-01：severity=high 只返回 black/block 名单主体（BA-BR-04 黑名单垫分
     75，必入"调查→审批"人机链）；low 只返回干净主体；非法枚举 422。"""
-    r = client.get("/api/demo/subjects", params={"severity": "high", "limit": 20})
+    r = client.get("/api/v1/demo/subjects", params={"severity": "high", "limit": 20})
     assert r.status_code == 200, r.text
     for it in r.json()["items"]:
         assert it["list_flag"] in ("black", "block")
-    r = client.get("/api/demo/subjects", params={"severity": "low", "limit": 20})
+    r = client.get("/api/v1/demo/subjects", params={"severity": "low", "limit": 20})
     assert r.status_code == 200, r.text
     for it in r.json()["items"]:
         assert it["list_flag"] == "none" and it["risk_level"] == 0
-    r = client.get("/api/demo/subjects", params={"severity": "critical"})
+    r = client.get("/api/v1/demo/subjects", params={"severity": "critical"})
     assert r.status_code == 422                      # Query pattern 枚举外拒收
 
 
 def test_contract_404_envelope(client):
     """BUG-05：契约外路径 404 返回统一错误信封（E-NOT-FOUND + 正确路径提示），
     而非 FastAPI 默认 {"detail":"Not Found"}——与 R-20 错误语义对齐。"""
-    r = client.get("/api/cases/CASE-20260816-75435a/events")
+    r = client.get("/api/v1/cases/CASE-20260816-75435a/events")
     assert r.status_code == 404
     body = r.json()
     assert body["code"] == "E-NOT-FOUND"
-    assert "/api/cases/CASE-20260816-75435a/events" in body["message"]
-    assert "/api/audit/{case_id}" in body["message"]  # 指引正确契约路径
+    assert "/api/v1/cases/CASE-20260816-75435a/events" in body["message"]
+    assert "/api/v1/audit/{case_id}" in body["message"]  # 指引正确契约路径
     assert "detail" not in body

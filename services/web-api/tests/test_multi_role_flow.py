@@ -76,7 +76,7 @@ def _execute(query: str, *args) -> None:
 
 def _alert(client, operator: str, severity: str = "high") -> str:
     """【风控值班员】告警受理（API-W-01）：202 即受理成功，返回 case_id"""
-    r = client.post("/api/alerts", json={"subject_ref": _subject("mrf"), "severity": severity},
+    r = client.post("/api/v1/alerts", json={"subject_ref": _subject("mrf"), "severity": severity},
                     headers={"X-Operator": operator})
     assert r.status_code == 202, r.text
     return r.json()["case_id"]
@@ -97,7 +97,7 @@ def _investigating_case(severity: str = "high") -> str:
 
 def _audit_actors(client, case_id: str) -> dict[str, str]:
     """【合规审计员】审计链回放（API-W-10）：{action: actor}，重复 action 取首条"""
-    items = client.get(f"/api/audit/{case_id}").json()["items"]
+    items = client.get(f"/api/v1/audit/{case_id}").json()["items"]
     assert items, "审计链不能为空"
     return {it["action"]: it["actor"] for it in items}
 
@@ -107,8 +107,8 @@ def _audit_actors(client, case_id: str) -> dict[str, str]:
 def test_fraud_confirmation_flow_across_roles(client):
     # 步骤 1【风控值班员】告警受理 → 工作台可见（API-W-01/02）
     case_id = _alert(client, OP_ONCALL, severity="high")
-    assert client.get(f"/api/cases/{case_id}").json()["status"] == "REGISTERED"
-    board = client.get("/api/cases", params={"status": "REGISTERED", "size": 100}).json()
+    assert client.get(f"/api/v1/cases/{case_id}").json()["status"] == "REGISTERED"
+    board = client.get("/api/v1/cases", params={"status": "REGISTERED", "size": 100}).json()
     assert any(c["case_id"] == case_id for c in board["items"]), "值班员工作台应见新立案"
     rows = _fetch("SELECT actor FROM audit_log WHERE target=$1 AND action='case.register'",
                   case_id)
@@ -118,7 +118,7 @@ def test_fraud_confirmation_flow_across_roles(client):
     case_id = _investigating_case("high")
 
     # 步骤 3【风控审批官】复核确认欺诈（API-W-07）→ 建审批单（US-E5-04）
-    r = client.post(f"/api/cases/{case_id}/review",
+    r = client.post(f"/api/v1/cases/{case_id}/review",
                     json={"conclusion": "block", "opinion": "图谱关联黑名单，确认欺诈提请冻结"},
                     headers={"X-Operator": OP_APPROVER})
     assert r.status_code == 200, r.text
@@ -129,7 +129,7 @@ def test_fraud_confirmation_flow_across_roles(client):
 
     # 步骤 4【风控审批官】审批队列见单（API-W-08）→ 冻结前置证据链（DA-INV-04）
     # → 批准（API-W-09）→ AA-SK-03 自动执行冻结至 DISPOSED
-    queue = client.get("/api/approvals", params={"decision": "pending"}).json()["items"]
+    queue = client.get("/api/v1/approvals", params={"decision": "pending"}).json()["items"]
     assert any(a["approval_id"] == approval_id for a in queue), "审批队列应见待批工单"
 
     async def _evidence():
@@ -139,24 +139,24 @@ def test_fraud_confirmation_flow_across_roles(client):
                        "confidence": 0.9}])
     asyncio.run(_evidence())
 
-    r = client.post(f"/api/approvals/{approval_id}/decide",
+    r = client.post(f"/api/v1/approvals/{approval_id}/decide",
                     json={"decision": "approve", "opinion": "证据链完整，同意冻结账户"},
                     headers={"X-Operator": OP_APPROVER})
     assert r.status_code == 200, r.text
     assert r.json()["decision"] == "approved" and r.json()["route"] == "executed"
-    assert client.get(f"/api/cases/{case_id}").json()["status"] == "DISPOSED"
+    assert client.get(f"/api/v1/cases/{case_id}").json()["status"] == "DISPOSED"
     rec = _fetch("SELECT approver, decision FROM approval_record WHERE approval_id=$1",
                  approval_id)
     assert rec[0]["approver"] == "human:风控审批官" and rec[0]["decision"] == "approved"
 
     # 步骤 5【合规审计员】取处置凭证（API-W-22）→ 核验（API-W-19）→
     # 一致 → VERIFIED → ARCHIVED + 复盘入库申请（AA-SK-04/05，DA-INV-06 pending）
-    dispositions = client.get(f"/api/cases/{case_id}/dispositions",
+    dispositions = client.get(f"/api/v1/cases/{case_id}/dispositions",
                               headers={"X-Operator": OP_AUDITOR}).json()["items"]
     assert dispositions and dispositions[-1]["status"] == "executed"
     exec_id = dispositions[-1]["exec_id"]
 
-    r = client.post(f"/api/cases/{case_id}/verify", json={"exec_id": exec_id},
+    r = client.post(f"/api/v1/cases/{case_id}/verify", json={"exec_id": exec_id},
                     headers={"X-Operator": OP_AUDITOR})
     assert r.status_code == 200, r.text
     body = r.json()
@@ -173,7 +173,7 @@ def test_fraud_confirmation_flow_across_roles(client):
     # 步骤 6【合规审计员】审计链全回放（API-W-10）：关键环节 actor 逐角色断言 + 时序。
     # 直插案件无 case.register 行（白名单触发器不允许 REGISTERED 直推 INVESTIGATING，
     # 受理契约与值班员 actor 已在步骤 1 独立覆盖），时序链自人工复核起验
-    items = client.get(f"/api/audit/{case_id}").json()["items"]
+    items = client.get(f"/api/v1/audit/{case_id}").json()["items"]
     seq = [it["action"] for it in items]
     actors = _audit_actors(client, case_id)
     assert actors["case.transition.ReviewConfirmed"] == "human:风控审批官"
@@ -187,10 +187,10 @@ def test_fraud_confirmation_flow_across_roles(client):
 
     # 步骤 7【风控策略管理员】阈值热更（API-W-16）：写回当前值（幂等不动配置），
     # 验证读快照→写库→reload 闭环与操作留痕（SC-06，BA-BR-05）
-    snap = client.get("/api/config/thresholds").json()
+    snap = client.get("/api/v1/config/thresholds").json()
     key = "br-01-mid-review-score"
     cur = snap["values"].get(key)
-    r = client.put("/api/config/thresholds", json={key: cur},
+    r = client.put("/api/v1/config/thresholds", json={key: cur},
                    headers={"X-Operator": OP_CONFIG})
     assert r.status_code == 200 and r.json()["values"][key] == cur
     rows = _fetch("""SELECT actor FROM audit_log
@@ -204,7 +204,7 @@ def test_false_positive_release_flow(client):
     # 【风控值班员】受理 medium 告警（受理契约已由流程 A 覆盖，此处聚焦排除链）
     case_id = _investigating_case("medium")
     # 【风控审批官】复核排除欺诈（API-W-07 release）→ 直接归档（BA-BP-04 出口）
-    r = client.post(f"/api/cases/{case_id}/review",
+    r = client.post(f"/api/v1/cases/{case_id}/review",
                     json={"conclusion": "release", "opinion": "持卡人已确认本人交易，误报结案"},
                     headers={"X-Operator": OP_APPROVER})
     assert r.status_code == 200 and r.json()["status"] == "ARCHIVED"
@@ -222,7 +222,7 @@ def test_investigation_to_approval_handoff_flow(client):
     case_id = _investigating_case("high")
 
     # 步骤 1【Agent】触发调查（API-W-18）→ InvestigationCompleted → PENDING_APPROVAL
-    r = client.post(f"/api/cases/{case_id}/investigate")
+    r = client.post(f"/api/v1/cases/{case_id}/investigate")
     assert r.status_code == 200, r.text
     assert r.json()["case_status"] == "PENDING_APPROVAL"
     # 断链复现点：调查完成且无复核确认时，不应存在任何待决工单
@@ -230,7 +230,7 @@ def test_investigation_to_approval_handoff_flow(client):
         "SELECT 1 FROM approval_record WHERE case_id=$1 AND decision='pending'", case_id)
 
     # 步骤 2【风控值班员】提请处置（API-W-23 freeze）→ E-DISP-AUTH 门控建单
-    r = client.post(f"/api/cases/{case_id}/disposition", json={"action": "freeze"},
+    r = client.post(f"/api/v1/cases/{case_id}/disposition", json={"action": "freeze"},
                     headers={"X-Operator": OP_ONCALL})
     assert r.status_code == 200, r.text
     body = r.json()
@@ -239,7 +239,7 @@ def test_investigation_to_approval_handoff_flow(client):
     approval_id = body["approval_id"]
 
     # 一案一单：换动作重复提交 → 幂等返回既有工单，不建第二张
-    r = client.post(f"/api/cases/{case_id}/disposition", json={"action": "block"},
+    r = client.post(f"/api/v1/cases/{case_id}/disposition", json={"action": "block"},
                     headers={"X-Operator": OP_ONCALL})
     assert r.status_code == 200 and r.json()["approval_id"] == approval_id
     assert r.json()["duplicate"] is True
@@ -247,7 +247,7 @@ def test_investigation_to_approval_handoff_flow(client):
                      WHERE case_id=$1 AND decision='pending'""", case_id)[0]["c"] == 1
 
     # 步骤 3【风控审批官】队列见单 → 冻结前置证据链（DA-INV-04）→ 批准自动执行
-    queue = client.get("/api/approvals").json()["items"]
+    queue = client.get("/api/v1/approvals").json()["items"]
     assert any(a["approval_id"] == approval_id for a in queue), "审批队列应见 API-W-23 建单"
 
     async def _evidence():
@@ -257,22 +257,22 @@ def test_investigation_to_approval_handoff_flow(client):
                        "confidence": 0.9}])
     asyncio.run(_evidence())
 
-    r = client.post(f"/api/approvals/{approval_id}/decide",
+    r = client.post(f"/api/v1/approvals/{approval_id}/decide",
                     json={"decision": "approve", "opinion": "调查结论明确，批准冻结"},
                     headers={"X-Operator": OP_APPROVER})
     assert r.status_code == 200 and r.json()["route"] == "executed", r.text
-    assert client.get(f"/api/cases/{case_id}").json()["status"] == "DISPOSED"
+    assert client.get(f"/api/v1/cases/{case_id}").json()["status"] == "DISPOSED"
 
     # 步骤 4【合规审计员】取凭证核验归档（API-W-22/19）
-    dispositions = client.get(f"/api/cases/{case_id}/dispositions").json()["items"]
+    dispositions = client.get(f"/api/v1/cases/{case_id}/dispositions").json()["items"]
     exec_id = dispositions[-1]["exec_id"]
-    r = client.post(f"/api/cases/{case_id}/verify", json={"exec_id": exec_id},
+    r = client.post(f"/api/v1/cases/{case_id}/verify", json={"exec_id": exec_id},
                     headers={"X-Operator": OP_AUDITOR})
     assert r.status_code == 200 and r.json()["case_status"] == "ARCHIVED", r.text
 
     # 步骤 5【合规审计员】审计链：调查→建单→归档全回放；approval.create 由 AA-AG-04
     # 落库（API-M-11）；approval.decide 审计 target=审批单号不在案件链，另经工单回查
-    seq = [it["action"] for it in client.get(f"/api/audit/{case_id}").json()["items"]]
+    seq = [it["action"] for it in client.get(f"/api/v1/audit/{case_id}").json()["items"]]
     actors = _audit_actors(client, case_id)
     assert actors["approval.create"] == "AA-AG-04"
     rec = _fetch("SELECT approver, decision FROM approval_record WHERE approval_id=$1",
@@ -289,19 +289,19 @@ def test_investigation_to_approval_handoff_flow(client):
 def test_human_only_boundary_and_verify_guard(client):
     case_id = _investigating_case("high")
     # Agent 越权触发人工复核 → 409 E-HUMAN-ONLY（human_only 守卫，02 §7）
-    r = client.post(f"/api/cases/{case_id}/review",
+    r = client.post(f"/api/v1/cases/{case_id}/review",
                     json={"conclusion": "block", "opinion": "Agent 不得替代人工复核决策"},
                     headers={"X-Operator": "agent:AA-AG-99"})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "E-HUMAN-ONLY"
-    assert client.get(f"/api/cases/{case_id}").json()["status"] == "INVESTIGATING"
+    assert client.get(f"/api/v1/cases/{case_id}").json()["status"] == "INVESTIGATING"
 
     # 已归档案件重复核验 → 409（核验仅对 DISPOSED 开放，状态机守护 DA-INV-01）
     archived = _investigating_case("medium")
-    r = client.post(f"/api/cases/{archived}/review",
+    r = client.post(f"/api/v1/cases/{archived}/review",
                     json={"conclusion": "release", "opinion": "排除欺诈先归档再验重复核验"},
                     headers={"X-Operator": OP_APPROVER})
     assert r.status_code == 200 and r.json()["status"] == "ARCHIVED"
-    r = client.post(f"/api/cases/{archived}/verify", json={"exec_id": "exec-nope"})
+    r = client.post(f"/api/v1/cases/{archived}/verify", json={"exec_id": "exec-nope"})
     assert r.status_code == 409   # 非 DISPOSED 拒绝核验（非法迁移守护）
 
 
@@ -313,27 +313,27 @@ def test_role_boundary_enforcement_at_api_gate(client):
     case_id = _investigating_case("high")
 
     # 值班员越权复核 → 403（/cases/*/review 仅风控审批官）
-    r = client.post(f"/api/cases/{case_id}/review",
+    r = client.post(f"/api/v1/cases/{case_id}/review",
                     json={"conclusion": "block", "opinion": "值班员无权复核确认欺诈"},
                     headers={"X-Operator": OP_ONCALL})
     assert r.status_code == 403, r.text
     assert r.json()["detail"]["code"] == "E-FORBIDDEN-ROLE"
 
     # 值班员越权审批/知识发布/阈值配置 → 均 403（端点白名单对齐 tg_web 授权面）
-    r = client.post("/api/approvals/AP-NOPE/decide",
+    r = client.post("/api/v1/approvals/AP-NOPE/decide",
                     json={"decision": "approve", "opinion": "值班员无权审批决策"},
                     headers={"X-Operator": OP_ONCALL})
     assert r.status_code == 403 and r.json()["detail"]["code"] == "E-FORBIDDEN-ROLE"
-    r = client.post("/api/kb/applications/KB-NOPE/publish",
+    r = client.post("/api/v1/kb/applications/KB-NOPE/publish",
                     json={"comment": "值班员无权发布知识条目入库"},
                     headers={"X-Operator": OP_ONCALL})
     assert r.status_code == 403 and r.json()["detail"]["code"] == "E-FORBIDDEN-ROLE"
-    r = client.put("/api/config/thresholds", json={"br-01-mid-review-score": "50"},
+    r = client.put("/api/v1/config/thresholds", json={"br-01-mid-review-score": "50"},
                    headers={"X-Operator": OP_ONCALL})
     assert r.status_code == 403 and r.json()["detail"]["code"] == "E-FORBIDDEN-ROLE"
 
     # 审计员越权审批 → 403（审计职责只读回放，不得兼裁决）
-    r = client.post("/api/approvals/AP-NOPE/decide",
+    r = client.post("/api/v1/approvals/AP-NOPE/decide",
                     json={"decision": "approve", "opinion": "审计员不得兼任审批裁决"},
                     headers={"X-Operator": OP_AUDITOR})
     assert r.status_code == 403 and r.json()["detail"]["code"] == "E-FORBIDDEN-ROLE"
@@ -344,11 +344,11 @@ def test_role_boundary_enforcement_at_api_gate(client):
     assert rows[0]["c"] >= 4, "每次越权拦截须落 api.forbidden 审计"
 
     # 未识别调用方（历史名/无头）：放行 + api.unknown_actor 留痕（兼容 MCP/CI）
-    r = client.put("/api/config/thresholds", json={},
+    r = client.put("/api/v1/config/thresholds", json={},
                    headers={"X-Operator": urllib.parse.quote("配置管理员")})
     assert r.status_code == 422                                  # 穿透到端点（非 403）
     rows = _fetch("""SELECT count(*) AS c FROM audit_log
-                     WHERE action='api.unknown_actor' AND basis LIKE '%/api/config%'""")
+                     WHERE action='api.unknown_actor' AND basis LIKE '%/api/v1/config%'""")
     assert rows[0]["c"] >= 1, "未识别角色访问白名单端点须留痕"
 
 
@@ -361,7 +361,7 @@ def test_rbac_central_covers_narrative_and_ask():
     from app.api_guards import ALL_HUMAN_ROLES, PATH_ROLE_RULES
 
     rules = {p.pattern: allowed for p, allowed in PATH_ROLE_RULES}
-    assert rules.get(r"^/api/cases/[^/]+/narrative$") == ALL_HUMAN_ROLES
-    assert rules.get(r"^/api/kb/ask$") == ALL_HUMAN_ROLES
+    assert rules.get(r"^/api/v1/cases/[^/]+/narrative$") == ALL_HUMAN_ROLES
+    assert rules.get(r"^/api/v1/kb/ask$") == ALL_HUMAN_ROLES
     assert NARRATIVE_ALLOWED_ROLES == ALL_HUMAN_ROLES
     assert ASK_ALLOWED_ROLES == ALL_HUMAN_ROLES

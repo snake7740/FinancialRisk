@@ -60,7 +60,7 @@ def _alert(client, subject: str, severity: str | None = None) -> dict:
     body = {"subject_ref": subject}
     if severity:
         body["severity"] = severity
-    r = client.post("/api/alerts", json=body)
+    r = client.post("/api/v1/alerts", json=body)
     assert r.status_code == 202, r.text  # 契约：受理即 202
     return r.json()
 
@@ -83,7 +83,7 @@ def _insert_kb_pending(tag: str) -> str:
 
 def test_signals_empty_for_fresh_case(client):
     reg = _alert(client, _subject("signals"))
-    r = client.get(f"/api/cases/{reg['case_id']}/signals")
+    r = client.get(f"/api/v1/cases/{reg['case_id']}/signals")
     assert r.status_code == 200
     assert r.json() == {"items": []}  # 新立案无信号（DA-T-04 未落）
 
@@ -93,7 +93,7 @@ def test_signals_empty_for_fresh_case(client):
 
 def test_evidence_empty_for_fresh_case(client):
     reg = _alert(client, _subject("evidence"))
-    r = client.get(f"/api/cases/{reg['case_id']}/evidence")
+    r = client.get(f"/api/v1/cases/{reg['case_id']}/evidence")
     assert r.status_code == 200
     assert r.json() == {"items": []}  # DA-T-05 只增，新案件无证据
 
@@ -102,10 +102,10 @@ def test_evidence_empty_for_fresh_case(client):
 
 
 def test_dispositions_404_and_empty(client):
-    r = client.get("/api/cases/CASE-NOPE/dispositions")
+    r = client.get("/api/v1/cases/CASE-NOPE/dispositions")
     assert r.status_code == 404  # 不存在的案件必须 404
     reg = _alert(client, _subject("dispositions"))
-    r2 = client.get(f"/api/cases/{reg['case_id']}/dispositions")
+    r2 = client.get(f"/api/v1/cases/{reg['case_id']}/dispositions")
     assert r2.status_code == 200
     assert r2.json() == {"items": []}
 
@@ -114,10 +114,10 @@ def test_dispositions_404_and_empty(client):
 
 
 def test_investigate_404_and_state_guard(client):
-    r = client.post("/api/cases/CASE-NOPE/investigate")
+    r = client.post("/api/v1/cases/CASE-NOPE/investigate")
     assert r.status_code == 404  # 案件不存在
     reg = _alert(client, _subject("investigate"))
-    r2 = client.post(f"/api/cases/{reg['case_id']}/investigate")
+    r2 = client.post(f"/api/v1/cases/{reg['case_id']}/investigate")
     assert r2.status_code == 409  # REGISTERED 不可调查（状态机守卫）
     assert r2.json()["detail"]["code"] == "E-BAD-STATE"
 
@@ -126,12 +126,12 @@ def test_investigate_404_and_state_guard(client):
 
 
 def test_verify_404_state_guard_422(client):
-    r = client.post("/api/cases/CASE-NOPE/verify", json={"exec_id": "x"})
+    r = client.post("/api/v1/cases/CASE-NOPE/verify", json={"exec_id": "x"})
     assert r.status_code == 404  # 案件不存在
     reg = _alert(client, _subject("verify"))
-    r2 = client.post(f"/api/cases/{reg['case_id']}/verify", json={"exec_id": "x"})
+    r2 = client.post(f"/api/v1/cases/{reg['case_id']}/verify", json={"exec_id": "x"})
     assert r2.status_code == 409  # 非 DISPOSED 不可核验（AA-SK-04）
-    r3 = client.post(f"/api/cases/{reg['case_id']}/verify", json={})
+    r3 = client.post(f"/api/v1/cases/{reg['case_id']}/verify", json={})
     assert r3.status_code == 422  # exec_id 必填（VerifyIn）
 
 
@@ -139,10 +139,10 @@ def test_verify_404_state_guard_422(client):
 
 
 def test_approvals_list_contract(client):
-    r = client.get("/api/approvals")
+    r = client.get("/api/v1/approvals")
     assert r.status_code == 200
     assert "items" in r.json()  # 列表结构 {items: [...]}
-    r2 = client.get("/api/approvals", params={"decision": "approved"})
+    r2 = client.get("/api/v1/approvals", params={"decision": "approved"})
     assert r2.status_code == 200 and "items" in r2.json()
 
 
@@ -151,7 +151,7 @@ def test_approvals_list_contract(client):
 
 def test_audit_trail_contract(client):
     reg = _alert(client, _subject("audit"))
-    r = client.get(f"/api/audit/{reg['case_id']}")
+    r = client.get(f"/api/v1/audit/{reg['case_id']}")
     assert r.status_code == 200
     items = r.json()["items"]
     assert any(it["action"] == "case.register" for it in items)  # 立案审计必留痕
@@ -161,7 +161,7 @@ def test_audit_trail_contract(client):
 
 
 def test_kb_applications_list(client):
-    r = client.get("/api/kb/applications")
+    r = client.get("/api/v1/kb/applications")
     assert r.status_code == 200
     assert "items" in r.json()
 
@@ -171,13 +171,13 @@ def test_kb_applications_list(client):
 
 def test_kb_publish_404_and_happy_path(client):
     r = client.post(
-        "/api/kb/applications/nonexistent-doc/publish",
+        "/api/v1/kb/applications/nonexistent-doc/publish",
         json={"operator": "human:kb_admin", "comment": "确认"},
     )
     assert r.status_code == 404  # doc_id 不存在
     doc_id = _insert_kb_pending("publish")
     r2 = client.post(
-        f"/api/kb/applications/{doc_id}/publish",
+        f"/api/v1/kb/applications/{doc_id}/publish",
         json={"operator": "human:kb_admin", "comment": "确认发布"},
     )
     assert r2.status_code == 200
@@ -192,7 +192,7 @@ def test_kb_publish_operator_from_header(client):
     审计/审核人留真人而非固定占位符；无头时回落 human:kb_admin（兼容直调）"""
     doc_id = _insert_kb_pending("hdr-op")
     r = client.post(
-        f"/api/kb/applications/{doc_id}/publish",
+        f"/api/v1/kb/applications/{doc_id}/publish",
         json={"comment": "确认发布"},
         headers={"X-Operator": "%E9%A3%8E%E6%8E%A7%E7%AD%96%E7%95%A5%E7%AE%A1%E7%90%86%E5%91%98"},
     )
@@ -200,7 +200,7 @@ def test_kb_publish_operator_from_header(client):
     assert r.json()["reviewer"] == "human:风控策略管理员"
     doc_id2 = _insert_kb_pending("hdr-op-fallback")
     r2 = client.post(
-        f"/api/kb/applications/{doc_id2}/reject",
+        f"/api/v1/kb/applications/{doc_id2}/reject",
         json={"comment": "证据不足"},
     )
     assert r2.status_code == 200
@@ -212,19 +212,19 @@ def test_kb_publish_operator_from_header(client):
 
 def test_kb_reject_404_happy_path_409(client):
     r = client.post(
-        "/api/kb/applications/nonexistent-doc/reject",
+        "/api/v1/kb/applications/nonexistent-doc/reject",
         json={"operator": "human:kb_admin", "comment": "驳回"},
     )
     assert r.status_code == 404  # doc_id 不存在
     doc_id = _insert_kb_pending("reject")
     r2 = client.post(
-        f"/api/kb/applications/{doc_id}/reject",
+        f"/api/v1/kb/applications/{doc_id}/reject",
         json={"operator": "human:kb_admin", "comment": "证据不足"},
     )
     assert r2.status_code == 200
     assert r2.json()["status"] == "rejected"
     r3 = client.post(
-        f"/api/kb/applications/{doc_id}/reject",
+        f"/api/v1/kb/applications/{doc_id}/reject",
         json={"operator": "human:kb_admin", "comment": "重复驳回"},
     )
     assert r3.status_code == 409  # 已决不可重复操作（E-ALREADY-DECIDED）

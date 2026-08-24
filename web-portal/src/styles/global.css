@@ -32,38 +32,71 @@ body {
   margin: 0;
   background: var(--tg-bg-page);
   color: var(--tg-text-main);
-  font-family: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  font-family: 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
 /* ---------- 页面骨架：所有视图统一 .page > .page-head + .page-body ---------- */
-.page { display: flex; flex-direction: column; gap: 16px; }
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
 
 .page-head {
-  display: flex; justify-content: space-between; align-items: flex-end; gap: 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
 }
-.page-title { font-size: 19px; font-weight: 700; color: var(--tg-text-main); line-height: 1.3; }
-.page-desc { font-size: 13px; color: var(--tg-text-sub); margin-top: 5px; line-height: 1.6; }
-.page-head .page-actions { flex-shrink: 0; }
+.page-title {
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--tg-text-main);
+  line-height: 1.3;
+}
+.page-desc {
+  font-size: 13px;
+  color: var(--tg-text-sub);
+  margin-top: 5px;
+  line-height: 1.6;
+}
+.page-head .page-actions {
+  flex-shrink: 0;
+}
 
 .page-body {
-  background: #fff; border: 1px solid var(--tg-border); border-radius: 10px;
+  background: #fff;
+  border: 1px solid var(--tg-border);
+  border-radius: 10px;
   padding: 16px 18px;
 }
 
-.hint { color: var(--tg-text-faint); font-size: 12px; }
+.hint {
+  color: var(--tg-text-faint);
+  font-size: 12px;
+}
 
 /* ---------- 卡片 ---------- */
-.el-card { border-radius: 10px; border-color: var(--tg-border); box-shadow: none; }
+.el-card {
+  border-radius: 10px;
+  border-color: var(--tg-border);
+  box-shadow: none;
+}
 .el-card .el-card__header {
-  padding: 12px 18px; font-weight: 600; color: var(--tg-text-main);
-  border-bottom: 1px solid var(--tg-border); background: #fafbfd;
+  padding: 12px 18px;
+  font-weight: 600;
+  color: var(--tg-text-main);
+  border-bottom: 1px solid var(--tg-border);
+  background: #fafbfd;
   border-radius: 10px 10px 0 0;
 }
 
 /* ---------- 表格：表头浅灰底 + 悬停品牌色微染 ---------- */
 .el-table th.el-table__cell {
-  background: #f7f9fc !important; color: #4a5568; font-weight: 600;
+  background: #f7f9fc !important;
+  color: #4a5568;
+  font-weight: 600;
 }
 .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
   background: #fafbfd;
@@ -71,28 +104,48 @@ body {
 .el-table .el-table__body tr:hover > td.el-table__cell {
   background: var(--el-color-primary-light-9) !important;
 }
-.el-table, .el-table--border { border-radius: 8px; }
+.el-table,
+.el-table--border {
+  border-radius: 8px;
+}
 
 /* ---------- 标签统一：柔和圆角 ---------- */
-.el-tag { border-radius: 6px; }
+.el-tag {
+  border-radius: 6px;
+}
 
 /* ---------- 弹层头部（抽屉/对话框）统一 ---------- */
-.el-drawer .el-drawer__header, .el-dialog .el-dialog__header {
-  margin-bottom: 0; padding: 16px 20px; border-bottom: 1px solid var(--tg-border);
+.el-drawer .el-drawer__header,
+.el-dialog .el-dialog__header {
+  margin-bottom: 0;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--tg-border);
 }
-.el-drawer .el-drawer__title, .el-dialog .el-dialog__title {
-  font-weight: 700; color: var(--tg-text-main);
+.el-drawer .el-drawer__title,
+.el-dialog .el-dialog__title {
+  font-weight: 700;
+  color: var(--tg-text-main);
 }
-.el-drawer .el-drawer__body { padding: 20px; }
+.el-drawer .el-drawer__body {
+  padding: 20px;
+}
 
 /* ---------- 顶部提示条：浅蓝底品牌色文字 ---------- */
 .el-alert--info.is-light {
-  background: var(--el-color-primary-light-9); color: var(--el-color-primary-dark-2);
-  border: 1px solid var(--el-color-primary-light-8); border-radius: 8px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary-dark-2);
+  border: 1px solid var(--el-color-primary-light-8);
+  border-radius: 8px;
 }
 
 /* ---------- 分页靠右统一 ---------- */
-.tg-pager { margin-top: 14px; display: flex; justify-content: flex-end; }
+.tg-pager {
+  margin-top: 14px;
+  display: flex;
+  justify-content: flex-end;
+}
 
 /* ---------- 时间线节点品牌化 ---------- */
-.el-timeline-item__node--primary { background: var(--el-color-primary); }
+.el-timeline-item__node--primary {
+  background: var(--el-color-primary);
+}

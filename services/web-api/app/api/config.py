@@ -1,4 +1,4 @@
-"""API-W-16 · BA-BR 阈值动态配置（US-E1-03，契约 openapi /api/config/thresholds）"""
+"""API-W-16 · BA-BR 阈值动态配置（US-E1-03，契约 openapi /api/v1/config/thresholds）"""
 
 import json
 import re
@@ -9,7 +9,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 
 from .common import operator_from_header
 
-router = APIRouter(prefix="/api/config", tags=["系统"])
+router = APIRouter(prefix="/config", tags=["系统"])
 
 # R-37：阈值键白名单（BA-BR 命名规范 br-NN-slug，00 §3 / 08 数据字典）——
 # 拒绝任意键注入（此前任何键都会被合并写回 Nacos 权威源并 INSERT 进 sys_config）

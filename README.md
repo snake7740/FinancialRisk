@@ -109,7 +109,7 @@ Higress 路由重建 → AgentTeams 体检 → C1~C9 端到端取证，**全绿 
 | 入口 | 地址 | 说明 |
 | --- | --- | --- |
 | 风控门户 | <http://localhost:8300> | 顶栏切换 4 角色，完整演示五阶段闭环 |
-| OpenAPI 文档 | <http://localhost:8200/docs> | 32 个 REST 路径契约（含 /api/skills 技能注册表与案件治理 queue/reopen/narrative） |
+| OpenAPI 文档 | <http://localhost:8200/docs> | 32 个 REST 路径契约（/api/v1 版本前缀；含 /api/v1/skills 技能注册表与案件治理 queue/reopen/narrative） |
 | 方案总览 | `docs/reports/tradeguard-overview.html` | 浏览器打开，含业务逻辑 + 操作流程 + 演示场景 |
 
 ### 5. 操作指引（启动后怎么用）
@@ -125,7 +125,7 @@ Higress 路由重建 → AgentTeams 体检 → C1~C9 端到端取证，**全绿 
 
 - `.env` / `secrets/` 不入库（gitignore），仓库只含 CHANGE_ME 模板；
 - 全部宿主端口仅绑定 `127.0.0.1`（局域网不可达）；
-- `/api` 全量需 `Authorization: Bearer <TG_API_TOKEN>`（仅 `/api/health` 豁免；门户 nginx 自动注入令牌，浏览器无感）；
+- `/api/v1` 全量需 `Authorization: Bearer <TG_API_TOKEN>`（仅 `/api/v1/health` 豁免；门户 nginx 自动注入令牌，浏览器无感）；
 - CORS 走 `TG_CORS_ORIGINS` 白名单。
 
 ## 目录结构（对应 docs/04 §3 部署拓扑）

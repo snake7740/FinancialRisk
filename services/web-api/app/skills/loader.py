@@ -4,7 +4,7 @@
 定位：把 skills/AA-SK-*.md 的 frontmatter（12 键，skills/README.md §打包规范）
 变成基座运行时可发现、可校验、可分派的 skill 注册表——skill 包从
 「文档自包含」升级为「Agent 基座可装载」，第三方 Agent/门户可经
-GET /api/skills 枚举元数据与降级路径，无需翻源码。
+GET /api/v1/skills 枚举元数据与降级路径，无需翻源码。
 
 解析纪律（与 scripts/skill_pack_validate.py 同源规则，CI 门禁保零漂移）：
   - 扁平 YAML 子集（键: 值 行），不引入 YAML 依赖；

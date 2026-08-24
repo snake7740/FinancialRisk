@@ -7,7 +7,7 @@
 
 -- ---------- L1 失败归宿：处理死信表（EventWorker 环的 DLQ 默认策略） ----------
 -- 语义：案件在聚合环重试耗尽 → 累计 attempts；达上限置 parked=true，轮询排除
--- 该车案件（不再无限重试），由人工经 /api/deadletter/{case_id}/retry 复位放行。
+-- 该车案件（不再无限重试），由人工经 /api/v1/deadletter/{case_id}/retry 复位放行。
 CREATE TABLE IF NOT EXISTS processing_deadletter (
     case_id         varchar(32) PRIMARY KEY,
     stage           varchar(32)  NOT NULL DEFAULT 'aggregation',

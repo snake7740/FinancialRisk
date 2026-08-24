@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from ..core.loop_engine import deadletter_list, deadletter_retry
 from .common import operator_from_header
 
-router = APIRouter(prefix="/api/deadletter", tags=["loop-engine"])
+router = APIRouter(prefix="/deadletter", tags=["loop-engine"])
 
 
 @router.get("")
