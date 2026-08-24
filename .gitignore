@@ -43,3 +43,8 @@ services/web-api/pf*_out.tmp
 services/web-api/pf*_err.tmp
 services/web-api/pytest_files_done.txt
 db/dataset/*.txt
+
+# 工具链缓存（沙箱绕行：npm/pip 缓存移入工作区，2026-08-24）
+.npm-cache/
+.pip-cache/
+.tmp/

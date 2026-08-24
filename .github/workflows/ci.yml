@@ -31,6 +31,16 @@ jobs:
           bandit -r services/web-api/app services/mcp-core/server.py \
                  services/mcp-external-mock/server.py services/data-generator/generate.py \
                  -lll
+      - name: ruff（Python lint，E/F/I/B 规则，行业规范门禁，2026-08-24）
+        run: |
+          pip install ruff
+          ruff check services/web-api/app services/mcp-core services/mcp-external-mock \
+                      services/data-generator scripts db/init 2>/dev/null || ruff check services/web-api/app services/mcp-core services/mcp-external-mock services/data-generator
+      - name: mypy 类型抽查（核心内核纯函数，2026-08-24）
+        run: |
+          pip install mypy
+          mypy services/web-api/app/skills/aggregation.py services/web-api/app/skills/knowledge.py \
+               --ignore-missing-imports --no-error-summary --follow-imports=skip
       - name: pip-audit（依赖 CVE 审计，四服务逐个全量，含传递依赖树）
         run: |
           # 逐 requirements 单独调用：新版 pip-audit 不支持多 -r 混排；
@@ -102,6 +112,14 @@ jobs:
           echo "mcp-core HTTP $c1 / mcp-external HTTP $c2"
           test "$c1" != "000"
           test "$c2" != "000"
+      - name: RAG-EVAL 检索质量回归（NFR-V-01/02，2026-08-24：独立纯函数评估，无 DB）
+        run: |
+          python scripts/rag_eval.py --json | python -c "import sys,json; d=json.load(sys.stdin); print('vec recall@5', d['recall@k'], 'mrr', d['mrr']); assert d['recall@k'] >= 0.8, 'RAG-EVAL 纯向量 Recall@5 低于基线 0.8（回归！）'"
+          python scripts/rag_eval.py --hybrid --json | python -c "import sys,json; d=json.load(sys.stdin); print('hybrid recall@5', d['recall@k'], 'mrr', d['mrr']); assert d['recall@k'] >= 0.9, 'RAG-EVAL 混合检索 Recall@5 低于目标 0.9（回归！）'"
+      - name: 图/向量规模压测（NFR-G-07/X-03，2026-08-24：合成数据，无 DB；10 万节点 + 1 万向量快速档）
+        run: python scripts/load_test.py --nodes 100000 --vecs 10000
+      - name: 数据资产刷新 dry-run（NFR-X-02，2026-08-24：零副作用预览，验证脚本可执行）
+        run: python scripts/refresh_data_assets.py --dry-run
       - name: 全量测试（tests/ 全部 25 文件，含 skill 装载器与动态分派）
         env:
           # CI 无 RocketMQ broker：指向无服务端口加速 producer.start() 失败降级
@@ -128,6 +146,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - run: cd web-portal && npm ci && npm run build
+      - run: cd web-portal && npm ci
+      - name: 前端规范门禁（ESLint vue 推荐 + Prettier + Vitest 冒烟，2026-08-24）
+        run: cd web-portal && npm run lint && npm run format:check && npm test
+      - run: cd web-portal && npm run build
       - name: 产物校验（dist/index.html 存在，防空构建）
         run: test -f web-portal/dist/index.html

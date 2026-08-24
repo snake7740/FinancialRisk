@@ -1,0 +1,21 @@
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["db/export", "db/backup", "scripts/_*", "web-portal/dist"]
+
+[tool.ruff.lint]
+# E/F 基础语法 + I 导入排序 + B 常见 bug（克制：不引激进规则，围绕项目自身）
+select = ["E", "F", "I", "B"]
+ignore = [
+  "E501",   # 行长由 formatter 管，不阻断
+  "B008",   # FastAPI 的 Depends 函数调用缺省（框架惯用法）
+  "B904",   # raise from 非强制（项目已大量直接 raise）
+  "E402",   # sys.path 注入后的模块级 import（独立脚本惯用法）
+]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["E402"]          # 独立脚本 sys.path 注入
+"services/web-api/tests/*.py" = ["E501", "B011"]  # 测试长断言/assert 惯用法
+
+[tool.ruff.format]
+quote-style = "double"
