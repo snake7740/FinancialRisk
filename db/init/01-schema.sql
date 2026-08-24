@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS account (
                       CHECK (list_flag IN ('none','watch','gray','black')),
     contact_hash      char(64),
     credit_score_mock smallint,
+    credit_limit      numeric(14,2),       -- F11 A 额度线：个人授信额度（大额冷启动相对口径；旧 dump 无此列，聚合侧防御读）
     created_at        timestamptz  NOT NULL DEFAULT now(),
     updated_at        timestamptz  NOT NULL DEFAULT now()
 );
@@ -203,5 +204,7 @@ INSERT INTO sys_config (key, value) VALUES
   ('br-13-approval-timeout-min', '30'),    -- 审批时效升级阈值
   ('br-14-velocity-1h-count', '10'),       -- 1 小时频次阈值
   ('br-14-velocity-24h-count', '50'),      -- 24 小时频次阈值
-  ('br-14-velocity-bonus', '30')           -- 频次命中加分
+  ('br-14-velocity-bonus', '10'),          -- 频次命中加分（2026-08 真实数据校准 F8：30→10）
+  ('br-14-velocity-bonus-transfer', '30')  -- transfer/ATM 热通道加分（F8 B 通道分流，CNP/POS 不计）
+
 ON CONFLICT (key) DO NOTHING;              -- R-37 复审收口：迁移幂等，重跑不覆盖现值

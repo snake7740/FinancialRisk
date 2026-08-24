@@ -87,7 +87,7 @@ SKILL_REGISTRY = {
 
 # BA-BR 阈值（与 db/init/01-schema.sql 种子同源；正式值经此处下发，SC-06）
 # 闭环修复 D4：补齐 br-05/br-08 键——此前缺失导致聚合/核验侧只能回落代码常量，
-# 与 PUT /api/config/thresholds 的热更新键集不一致（SC-06 宣称不实）。
+# 与 PUT /api/v1/config/thresholds 的热更新键集不一致（SC-06 宣称不实）。
 THRESHOLDS = {
     "br-01-auto-block-score": "70",
     "br-01-mid-review-score": "40",
@@ -99,10 +99,12 @@ THRESHOLDS = {
     "br-13-approval-timeout-min": "30",
     "br-14-velocity-1h-count": "10",
     "br-14-velocity-24h-count": "50",
-    "br-14-velocity-bonus": "30",
+    "br-14-velocity-bonus": "10",
+    # 真实数据校准（F8 B，2026-08）：transfer/ATM 高频热通道保留原加分（CNP/POS 频次无区分力，§3.7）
+    "br-14-velocity-bonus-transfer": "30",
     # 独立评估补强（2026-08）：大额/收款方集中信号热值（scripts/independent_eval.py 实证）
     "br-large-amount-p95-ratio": "3",
-    "br-large-amount-cold-min": "50000",
+    "br-large-amount-cold-min": "10000",  # F11：无额度兜底（50000 卡支付域死路径，2026-08 真实数据校准）
     "br-large-amount-bonus": "20",
     "br-payee-conc-count": "5",
     "br-payee-conc-amount": "1000",
@@ -111,7 +113,7 @@ THRESHOLDS = {
 
 
 def fetch_config(addr: str, data_id: str) -> dict:
-    """读现值（D4）：仅缺键补默认，防重跑覆盖 PUT /api/config/thresholds 改过的值。
+    """读现值（D4）：仅缺键补默认，防重跑覆盖 PUT /api/v1/config/thresholds 改过的值。
     注意执行顺序——本脚本只应在首次部署/补键时运行；演示改阈值一律走 PUT 端点。
 
     R-37 失败语义修正：网络/鉴权异常 → 抛错中止（此前吞异常返回空 dict，

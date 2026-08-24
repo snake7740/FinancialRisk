@@ -71,7 +71,8 @@ def test_load_skill_real_pack_loadable():
     spec = load_skill(skills_dir() / "AA-SK-01-signal-aggregation.md")
     assert spec.loadable is True, spec.error
     assert spec.agent == "AA-AG-02"
-    assert spec.test_cases == 32   # 与 AA-SK-01 frontmatter test-cases 同源（test_aggregation 强外部信号闸门 +1 后同步）
+    assert spec.test_cases == 37   # 与 AA-SK-01 frontmatter test-cases 同源（test_aggregation 33 + test_br05 4；2026-08 F8-F12 校准 +5 后同步）
+
     assert "record_case_signals" in spec.depends_mcp
     assert "risk_case" in spec.depends_tables
     assert spec.degradation_paths            # 降级路径可被第三方消费
@@ -118,7 +119,7 @@ def client():
 
 
 def test_api_lists_five_skills(client):
-    r = client.get("/api/skills")
+    r = client.get("/api/v1/skills")
     assert r.status_code == 200
     body = r.json()
     assert body["count"] == 5
@@ -128,10 +129,10 @@ def test_api_lists_five_skills(client):
 
 
 def test_api_skill_detail_and_404_envelope(client):
-    r = client.get("/api/skills/AA-SK-05-knowledge-sedimentation")
+    r = client.get("/api/v1/skills/AA-SK-05-knowledge-sedimentation")
     assert r.status_code == 200
     assert r.json()["degradation_paths"]  # 降级路径对第三方 Agent 可见
 
-    r = client.get("/api/skills/nope")
+    r = client.get("/api/v1/skills/nope")
     assert r.status_code == 404
     assert r.json()["detail"]["code"] == "E-NOT-FOUND"

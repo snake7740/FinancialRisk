@@ -31,13 +31,17 @@ from .mcp_adapters import remember
 # ---------- 规则常量（可追溯：BA-BR-01/05/14，02 §4 AA-SK-01） ----------
 
 SOURCE_WEIGHTS: dict[str, float] = {
-    "tx": 0.4,
+    # 2026-08 真实数据校准（F8）：tx 0.4→0.2——velocity 在真实卡欺诈分布结构性失明，
+    # 降权防盲信号主导评分（有效信号 = large_amount + 外部源 + fail-closed，§3.7）
+    "tx": 0.2,
     "credit": 0.2,
     "complaint": 0.25,
     "sentiment": 0.15,
     "internal": 0.25,
 }
-VELOCITY_BONUS = 30  # BA-BR-14：1h≥10 笔或 24h≥50 笔 +30 分
+VELOCITY_BONUS = 10  # 2026-08 真实数据校准（F8/F12）：30→10（br-14-velocity-bonus 热配）
+VELOCITY_BONUS_HOT = 30  # transfer/ATM 高频热通道保留原加分（F8 B 通道分流，br-14-velocity-bonus-transfer）
+VELOCITY_HOT_CHANNELS = ("transfer", "ATM")  # 高频有区分力通道（CNP/POS 频次在真实分布无判别力，§3.7）
 VELOCITY_1H_THRESHOLD = 10  # BA-BR-14 阈值（正式值经 Nacos 热更新，TA-C-05）
 VELOCITY_24H_THRESHOLD = 50
 HIGH_FREQ_DAYS = 7  # BA-BR-05：同主体近 7 天风险事件窗口（可配置 br-05-window-days）
@@ -57,8 +61,11 @@ EXTERNAL_SOURCES = ("credit", "sentiment", "complaint")
 LARGE_AMOUNT_P95_RATIO = 3.0     # 单笔 ≥ 自身基线 p95×3 视为偏离大额（相对基线优先，跨分布可用）
 # PaySim 实证（独立评估 2026-08）：绝对下限 2000 在资金移动分布上 92.8% 触发（Lift 0.99x ≈ 随机）
 # → 大额判定改为「相对基线优先、绝对下限仅作冷启动高安全网」
-LARGE_AMOUNT_COLD_MIN = 50000    # 冷启动（无基线/p95=0）绝对异常下限：单笔 ≥5 万方视为确定性异常
-PAYEE_CONC_COUNT_MIN = 5         # 24h 内同收款方 ≥5 笔视为集中（br-payee-conc-count 可热配）
+LARGE_AMOUNT_COLD_MIN = 10000    # 冷启动无额度绝对兜底（F11：50000 卡支付域死路径，五真实数据集金额 max 全 <5 万；br-large-amount-cold-min）
+LARGE_AMOUNT_LIMIT_RATIO = 0.5   # F11 A 相对额度线：单笔 ≥个人额度 50% 触发大额冷启动判定
+PAYEE_CONC_COUNT_MIN = 5         # 24h 同收款方绝对计数兜底（无基线回落；br-payee-conc-count 可热配）
+PAYEE_CONC_FLOOR = 2             # F10 A 相对化阈值下限：同收款方 ≥max(2, 日常频次×2)
+PAYEE_CONC_REL_RATIO = 2.0       # F10 A：相对阈值 = 主体日常频次×2（绝对 5 在 Sparkov 0% 触发）
 PAYEE_CONC_AMOUNT_MIN = 1000.0   # 集中收款合计下限（防小额凑数）
 BASELINE_RECENT_MIN = 3          # 基线偏离近期窗口最小样本（修复单笔大额误报，独立评估发现）
 # tx 证据加分（独立评估：单 tx 信号权重 0.4 封顶 40 分、低于自动放行线 40 →
@@ -220,11 +227,16 @@ def temporal_bonus(patterns: dict[str, bool]) -> int:
 # ---------- velocity 频次统计（BA-BR-14） ----------
 
 
-def compute_velocity(txs: list[dict], now: datetime) -> dict:
-    """近 1h/24h 交易笔数与金额（形状对齐 openapi VelocityFeature）"""
+def compute_velocity(
+    txs: list[dict], now: datetime, channels: tuple[str, ...] | None = None
+) -> dict:
+    """近 1h/24h 交易笔数与金额（形状对齐 openapi VelocityFeature）；
+    channels 收窄到指定通道统计（F8 B 通道分流：transfer/ATM 热通道 velocity，None=全通道）"""
     c1 = c24 = 0
     a1 = a24 = 0.0
     for t in txs:
+        if channels is not None and (t.get("channel") or "") not in channels:
+            continue
         age = now - t["ts"]
         amount = float(t["amount"])
         if age <= timedelta(hours=1):
@@ -245,9 +257,17 @@ def velocity_bonus(
     t1h: int = VELOCITY_1H_THRESHOLD,
     t24h: int = VELOCITY_24H_THRESHOLD,
     bonus: int = VELOCITY_BONUS,
+    hot_velocity: dict | None = None,
+    hot_bonus: int = VELOCITY_BONUS_HOT,
 ) -> int:
-    """BA-BR-14：1h≥t1h 笔或 24h≥t24h 笔 → +bonus 分
+    """BA-BR-14：1h≥t1h 笔或 24h≥t24h 笔 → +bonus 分（2026-08 校准降为 10）；
+    hot_velocity（transfer/ATM 热通道 velocity）命中同阈值 → hot_bonus（保留 30，F8 B 通道分流）。
     （SC-06 闭环修复 D1：阈值可经关键字参数注入热值，缺省即代码常量）"""
+    if hot_velocity is not None and (
+        hot_velocity["velocity_1h"]["count"] >= t1h
+        or hot_velocity["velocity_24h"]["count"] >= t24h
+    ):
+        return hot_bonus
     if (
         velocity["velocity_1h"]["count"] >= t1h
         or velocity["velocity_24h"]["count"] >= t24h
@@ -307,10 +327,13 @@ def build_tx_signal(
     t1h: int = VELOCITY_1H_THRESHOLD,
     t24h: int = VELOCITY_24H_THRESHOLD,
     bonus: int = VELOCITY_BONUS,
+    hot_velocity: dict | None = None,
+    hot_bonus: int = VELOCITY_BONUS_HOT,
 ) -> dict | None:
-    """tx 源仅在 velocity 突破时产出信号（低频正常流水不放大评分）；
+    """tx 源仅在 velocity 突破时产出信号（低频正常流水不放大评分），热通道 velocity 同参突破判定（F8 B）；
     velocity_json 为 tx 源必填（DA-T-04，SC-11 断言载体）。"""
-    if velocity_bonus(velocity, t1h=t1h, t24h=t24h, bonus=bonus) == 0:
+    if velocity_bonus(velocity, t1h=t1h, t24h=t24h, bonus=bonus,
+                      hot_velocity=hot_velocity, hot_bonus=hot_bonus) == 0:
         return None
     c1 = velocity["velocity_1h"]["count"]
     c24 = velocity["velocity_24h"]["count"]
@@ -335,11 +358,13 @@ def build_large_amount_signal(
     *,
     p95_ratio: float = LARGE_AMOUNT_P95_RATIO,
     cold_min: float = LARGE_AMOUNT_COLD_MIN,
+    credit_limit: float | None = None,
+    limit_ratio: float = LARGE_AMOUNT_LIMIT_RATIO,
 ) -> dict | None:
     """单笔大额/偏离基线信号（盗卡/盗用特征）——相对基线优先：
     有基线（p95>0）→ 单笔 ≥ p95×ratio 触发（跨分布自适应，ratio 热配）；
-    冷启动（无基线/p95=0）→ 绝对高安全下限 cold_min 兜底。
-    PaySim 实证：绝对 2000 下限在资金移动分布 92.8% 误报 → 相对化修复。"""
+    冷启动（无基线/p95=0）→ F11 A 相对额度线：单笔 ≥ credit_limit×limit_ratio；
+    无额度 → 绝对兜底 cold_min（50000 卡支付域死路径，已降 10000）。"""
     if not txs:
         return None
     max_amt = max(float(t["amount"]) for t in txs)
@@ -352,12 +377,17 @@ def build_large_amount_signal(
         return _signal(
             "tx", "large_amount_burst", round(conf, 2), query_reason, now,
             raw_ref=f"case={case_id}:max={max_amt:.2f}>=p95x{p95_ratio:g}={threshold:.2f}")
-    if max_amt < cold_min:
+    floor = (
+        float(credit_limit) * limit_ratio
+        if credit_limit and float(credit_limit) > 0
+        else float(cold_min)
+    )  # F11 A：相对额度线优先，无额度回落绝对兜底
+    if max_amt < floor:
         return None
-    conf = min(1.0, 0.5 + (max_amt - cold_min) / max(cold_min, 1.0) * 0.5)
+    conf = min(1.0, 0.5 + (max_amt - floor) / max(floor, 1.0) * 0.5)
     return _signal(
         "tx", "large_amount_burst", round(conf, 2), query_reason, now,
-        raw_ref=f"case={case_id}:max={max_amt:.2f}>=cold={cold_min:g}")
+        raw_ref=f"case={case_id}:max={max_amt:.2f}>=floor={floor:g}")
 
 
 def build_payee_conc_signal(
@@ -368,11 +398,20 @@ def build_payee_conc_signal(
     *,
     count_min: int = PAYEE_CONC_COUNT_MIN,
     amount_min: float = PAYEE_CONC_AMOUNT_MIN,
+    daily_freq: float | None = None,
+    floor: int = PAYEE_CONC_FLOOR,
+    rel_ratio: float = PAYEE_CONC_REL_RATIO,
 ) -> dict | None:
-    """24h 同收款方集中信号（团伙集中收款/跑分出口特征，SAME_PAYEE 边语义，BR-06 同源）"""
+    """24h 同收款方集中信号（团伙集中收款/跑分出口特征，SAME_PAYEE 边语义，BR-06 同源）。
+    F10 A 相对化：有日常频次基线 → 阈值 max(floor, daily_freq×rel_ratio)；无基线回落绝对 count_min
+    （绝对 5 在 Sparkov 真实分布 0% 触发——同收款方 24h 最大 2 笔）。"""
     if not payee_top:
         return None
-    if payee_top["cnt"] < count_min or payee_top["total"] < amount_min:
+    eff_min = (
+        max(floor, math.ceil(daily_freq * rel_ratio))
+        if daily_freq is not None else count_min
+    )
+    if payee_top["cnt"] < eff_min or payee_top["total"] < amount_min:
         return None
     conf = min(1.0, 0.5 + payee_top["cnt"] / 20)
     return _signal(
@@ -487,6 +526,8 @@ def score_signals(
     t1h: int = VELOCITY_1H_THRESHOLD,
     t24h: int = VELOCITY_24H_THRESHOLD,
     bonus: int = VELOCITY_BONUS,
+    hot_velocity: dict | None = None,
+    hot_bonus: int = VELOCITY_BONUS_HOT,
     temporal: dict | None = None,
     baseline_dev: float | None = None,
     large_bonus: int = LARGE_AMOUNT_BONUS,
@@ -503,7 +544,8 @@ def score_signals(
         int(
             math.floor(
                 base
-                + velocity_bonus(velocity, t1h=t1h, t24h=t24h, bonus=bonus)
+                + velocity_bonus(velocity, t1h=t1h, t24h=t24h, bonus=bonus,
+                                 hot_velocity=hot_velocity, hot_bonus=hot_bonus)
                 + temporal_bonus(temporal or {})
                 + baseline_bonus(baseline_dev)
                 + large_amount_bonus(signals, large_bonus)
@@ -596,6 +638,8 @@ class AggregationService:
             "t1h": self._cfg_int("br-14-velocity-1h-count", VELOCITY_1H_THRESHOLD),
             "t24h": self._cfg_int("br-14-velocity-24h-count", VELOCITY_24H_THRESHOLD),
             "bonus": self._cfg_int("br-14-velocity-bonus", VELOCITY_BONUS),
+            # F8 B 通道分流：transfer/ATM 热通道加分（真实数据校准，2026-08）
+            "bonus_hot": self._cfg_int("br-14-velocity-bonus-transfer", VELOCITY_BONUS_HOT),
             "auto_score_max": self._cfg_int("br-01-mid-review-score", AUTO_SCORE_MAX),
             "auto_amount_max": self._cfg_int(
                 "br-01-auto-amount-limit", AUTO_AMOUNT_MAX
@@ -609,7 +653,7 @@ class AggregationService:
             "large_cold": self._cfg_int("br-large-amount-cold-min", LARGE_AMOUNT_COLD_MIN),
             "large_bonus": self._cfg_int("br-large-amount-bonus", LARGE_AMOUNT_BONUS),
             "payee_cnt": self._cfg_int("br-payee-conc-count", PAYEE_CONC_COUNT_MIN),
-            "payee_amt": self._cfg_int("br-payee-conc-amount", PAYEE_CONC_AMOUNT_MIN),
+            "payee_amt": self._cfg_int("br-payee-conc-amount", int(PAYEE_CONC_AMOUNT_MIN)),
             "payee_bonus": self._cfg_int("br-payee-conc-bonus", PAYEE_CONC_BONUS),
         }
 
@@ -674,8 +718,15 @@ class AggregationService:
 
         # 2-3. 标准化 + 降噪合并
         velocity = compute_velocity(txs, now)
+        hot_velocity = compute_velocity(txs, now, channels=VELOCITY_HOT_CHANNELS)  # F8 B 热通道 velocity
         # 2.5 A1/B2：自适应基线 + 时序三模式（BA-BR-15/17，docs/14 US-E8）
         baseline = await self._refresh_baseline(case["subject_ref"], now)
+        credit_limit = await self._fetch_credit_limit(case["subject_ref"])  # F11 A 额度线输入（防御读）
+        # F10 A：主体日常频次基线 = 30d 窗口笔数/天数（payee 集中相对化阈值输入）
+        daily_freq = (
+            float(baseline["tx_count"]) / BASELINE_WINDOW_DAYS
+            if baseline and baseline.get("tx_count") else None
+        )
         incoming: list[dict] = []
         if "tx" not in degraded:
             try:
@@ -708,6 +759,8 @@ class AggregationService:
                 t1h=th["t1h"],
                 t24h=th["t24h"],
                 bonus=th["bonus"],
+                hot_velocity=hot_velocity,
+                hot_bonus=th["bonus_hot"],
             )
             if tx_sig is None and (temporal_bonus(patterns) or baseline_bonus(dev)):
                 # A1/B2 双轨：全局频次阈值未触发，基线偏离/时序模式独立产出信号（SC-12/14）
@@ -727,7 +780,8 @@ class AggregationService:
         # 修复检测内核只识别 velocity、漏掉金额型与关系型欺诈的缺口
         large_sig = build_large_amount_signal(
             case_id, txs, baseline, reason, now,
-            p95_ratio=th["large_ratio"], cold_min=th["large_cold"])
+            p95_ratio=th["large_ratio"], cold_min=th["large_cold"],
+            credit_limit=credit_limit)
         if large_sig:
             large_sig["velocity_json"] = velocity_ext
             signals.append(large_sig)
@@ -739,7 +793,8 @@ class AggregationService:
                 payee_top = None
         payee_sig = build_payee_conc_signal(
             case_id, payee_top, reason, now,
-            count_min=th["payee_cnt"], amount_min=th["payee_amt"])
+            count_min=th["payee_cnt"], amount_min=th["payee_amt"],
+            daily_freq=daily_freq)
         if payee_sig:
             payee_sig["velocity_json"] = velocity_ext
             signals.append(payee_sig)
@@ -802,6 +857,7 @@ class AggregationService:
         # 5-6. 评分 + 落库（经 AA-MCP-01，tg_app 写角色 DA-INV-05）
         _scored = self.scorer.score(
             signals, velocity, t1h=th["t1h"], t24h=th["t24h"], bonus=th["bonus"],
+            hot_velocity=hot_velocity, hot_bonus=th["bonus_hot"],
             temporal=patterns, baseline_dev=dev,
             large_bonus=th["large_bonus"], payee_bonus=th["payee_bonus"],
         )
@@ -951,13 +1007,26 @@ class AggregationService:
         return result
 
     async def _fetch_tx(self, subject_ref: str) -> list[dict]:
-        """AA-MCP-01 query_transactions 等价读路径（近 24h 流水）"""
+        """AA-MCP-01 query_transactions 等价读路径（近 24h 流水）；channel 供 F8 B 通道分流"""
         rows = await self.pool.fetch(
-            """SELECT amount, ts FROM transaction
+            """SELECT amount, ts, channel FROM transaction
                WHERE account_hash=$1 AND ts >= now() - interval '24 hours'""",
             subject_ref,
         )
-        return [{"amount": r["amount"], "ts": r["ts"]} for r in rows]
+        return [{"amount": r["amount"], "ts": r["ts"], "channel": r["channel"]}
+                for r in rows]
+
+    async def _fetch_credit_limit(self, subject_ref: str) -> float | None:
+        """F11 A 相对额度线输入：account.credit_limit（DA-T-01）；
+        无记录/旧 dump 缺列 → None（build_large_amount_signal 回落绝对冷启动兜底）"""
+        try:
+            v = await self.pool.fetchval(
+                "SELECT credit_limit FROM account WHERE account_hash=$1", subject_ref
+            )
+        except Exception:  # noqa: BLE001 —— 防御读：旧 dump 无 credit_limit 列
+            return None
+        return float(v) if v is not None else None
+
 
     async def _refresh_baseline(self, subject_ref: str, now: datetime) -> dict | None:
         """A1：历史稳态基线（30d 窗口、排除近 24h 突发段）纯计算后 upsert DA-T-14。
@@ -1086,7 +1155,7 @@ class AggregationService:
         幂等重投按成功处理（复用首次凭证）；瞬时错误/网络异常重试 1 次（0.3s），
         确定性拒绝与重试耗尽 raise RuntimeError，由调用方转人工复核（B1）。
         """
-        result = {"code": "E-MCP-UNAVAILABLE", "message": "mcp-core 不可达"}
+        result: dict = {"code": "E-MCP-UNAVAILABLE", "message": "mcp-core 不可达"}
         for attempt in range(2):
             try:
                 result = await self.core.execute_disposition(

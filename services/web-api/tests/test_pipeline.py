@@ -52,7 +52,8 @@ async def test_sc11_velocity_feature_and_scoring(aggregation, app_pool):
         vj = json.loads(vj)
     assert vj["velocity_1h"]["count"] == 12 and vj["velocity_24h"]["count"] == 12
     assert float(vj["velocity_1h"]["amount"]) == pytest.approx(600.0)
-    # Then-2：velocity 参与评分——高出无 velocity 基线至少 30 分
+    # Then-2：velocity 参与评分——高出无 velocity 基线至少 VELOCITY_BONUS（2026-08 校准基础 10）
+
     assert result["velocity"]["velocity_1h"]["count"] == 12
     assert result["risk_score"] >= VELOCITY_BONUS
     base_without_velocity = score_signals(
@@ -67,11 +68,16 @@ async def test_sc01_low_risk_auto_release(aggregation, app_pool):
     svc, repo, pub = aggregation
     subject = _subject("sc01")
     await _seed_txs(app_pool, subject, 1, amount=800.0)   # 涉案金额 800 元
+    # A2 fail-closed 闸门后口径：投诉否认属直接欺诈证据必转调查，故 SC-01 装配
+    # 隔离投诉、以弱舆情信号（0.7×0.15×100=10.5→11 分）维持低风险档 <40
+    svc.external = FakeExternal(complaint_items=0,
+                                sentiment_hits=[{"title": "一般投诉", "sentiment": "negative",
+                                                 "confidence": 0.7}])
     reg = await repo.register(subject, risk_score=50, source_type="TEST")
 
     result = await svc.run(reg["case_id"])
 
-    # 场景档：投诉 1 条（0.9×0.25×100=22.5→23 分，与 Gherkin 风险分 25 同属低风险档 <40）
+    # 场景档：弱舆情 11 分（与 Gherkin 风险分 25 同属低风险档 <40）
     assert result["route"] == "auto_release"
     assert result["risk_score"] < 40
     assert result["velocity"]["velocity_24h"]["amount"] == pytest.approx(800.0)
@@ -99,8 +105,12 @@ async def test_sc01_auto_release_idempotent_rerun(aggregation, app_pool):
     svc, repo, _ = aggregation
     subject = _subject("sc01-idem")
     await _seed_txs(app_pool, subject, 1, amount=800.0)
+    svc.external = FakeExternal(complaint_items=0,
+                                sentiment_hits=[{"title": "一般投诉", "sentiment": "negative",
+                                                 "confidence": 0.7}])  # 同 SC-01 口径：弱信号保自动放行档
     reg = await repo.register(subject, risk_score=50, source_type="TEST")
     first = await svc.run(reg["case_id"])
+
     with pytest.raises(AggregationStateError):
         await svc.run(reg["case_id"])  # 已 DISPOSED，重入被拒
     n = await svc.pool.fetchval(

@@ -57,8 +57,10 @@
 | **欺诈召回** | **70.3%**（6,787/9,651） |
 | 正常误报 | 4.4%（8,054/183,488） |
 
-**这是决定性证据**：主体级 velocity/基线/大额/收款方信号在**真实卡欺诈分布**上有效——
-Lift 9.15x（对照 ULB 的 velocity 假命中 0.96x）证明区分力真实；召回 70.3%、误报 4.4% 达到可用水平。
+**这是决定性证据**：主体级信号在**真实卡欺诈分布**上有效——Lift 9.15x（对照 ULB 的 velocity 假命中 0.96x）证明区分力真实；召回 70.3%、误报 4.4% 达到可用水平。
+
+> **归因修正（F9，2026-08 §3.7 反查）**：该召回**主要由 large_amount（相对基线 p95×3）贡献**——velocity/payee_concentration 在 Sparkov 分布未触发（阈值不可达：0/959 卡 velocity 达标、同收款方 24h 最大 2 笔），并非四类信号共同贡献；校准操作曲线两个工作点亦由 large_amount 单信号支撑。
+
 同时暴露**评估方法学**：案件级（末窗）vs 交易级（到达时）召回差异巨大（3.9% vs 70.3%）——
 生产聚合时机必须对齐「告警到达时评估」，否则漏检。
 
@@ -181,7 +183,18 @@ Windows/iOS 为 OS 级值，99% 交易同组；② 细粒度指纹（DeviceInfo+
 无差异，Sparkov 欺诈靠金额偏离不靠频次爆发），个性化阈值召回仅 6.9%；
 ②payee_conc 阈值调低在 Sparkov 不可行（同收款方 24h 最大仅 2 笔）；③大额下限调低
 在 Sparkov/IEEE 可达（IEEE max 5,420、Sparkov 10,881，欺诈/自身 p95 中位 2.29x）。
-**F12（结论级）**：velocity 频次信号本质无效——per-card 个性化修复亦无效。
+
+> **修复实施（2026-08）**：按 docs/reports/signal-blindness-fix-plan.md 采纳方案执行——F8 A+B（velocity 降权 + transfer/ATM 通道分流）、
+> F10 A（payee 阈值相对化）、F11 A（冷启动额度线 + 无额度兜底 10000）、F9（本节归因修正）。
+>
+> **修复后完整 Sparkov 复跑（193,139 评估案件，同口径基线可比）**：精度 45.7%→**65.3%**、Lift 9.15x→**13.07x**、
+> 误报 4.4%→**1.2%**、召回 70.3%→**42.6%**——降权代价诚实披露：tx 源权重同时作用于唯一有效信号
+> large_amount（source=tx），边界段（confidence 0.5 → 30 分）落回自动线，精度/误报改善以召回为代价（业务取舍见 fix-plan F8）。
+> velocity_burst 触发仍为 0（结构失明事实不变，降权使其不再主导评分）；**F10 验收达成**：payee_concentration
+> 相对化后触发 37 例（修复前 0），37/37 全为欺诈（欺诈率 100% vs 基础率 5.0%，**Lift 20.01x**），全部转调查。
+
+**F12（结论级）**：velocity 频次信号本质无效
+——per-card 个性化修复亦无效。
 **结论升级**：velocity/payee 集中信号是**合成数据构造的伪信号**（gen_subject/generate.py
 刻意 12-15 笔簇与 8 笔同收款方），真实卡欺诈分布上无区分力——**有效信号仅为
 large_amount（相对基线偏离）+ 外部源（投诉/征信）+ fail-closed**。业务应重新评估
@@ -198,22 +211,25 @@ BA-BR-14 velocity 权重的业务合理性（合成数据校准导致的权重�
 | F5 | 单笔交易欺诈结构性失明（Sparkov 零告警） | fail-closed：显式来源/高严重度不得自动关闭 | aggregation.py |
 | F6 | velocity 双计分（tx 信号 + bonus） | 判定设计使然，记录不改 | 探针 A |
 | F7 | 多源弱权重：外部源单独/组合 <40 分全 auto_release，投诉否认/征信高危漏检（A2 实证 0/500） | 强外部信号强制转调查（fail-closed，`strong_external_signal`） | aggregation.py |
-| F8 | velocity_burst 在全部真实数据集从未触发（Sparkov 0/959 卡、IEEE 2/6,083 卡、欺诈 1h 最大 7 笔） | 待修复（合成数据构造的伪信号，§3.7） | §3.7 |
-| F9 | Sparkov 70.3% 召回实由 large_amount 贡献，报告口径误导 | 已披露（§3.7 更正） | §3.7 |
-| F10 | payee_concentration 真实分布 0% 触发，受控实验 100% 系合成种子伪证 | 待修复 | §3.7 |
-| F11 | LARGE_AMOUNT_COLD_MIN=50000 卡支付域死路径（五数据集金额 max 全 <5 万） | 待修复 | §3.7 |
+| F8 | velocity_burst 在全部真实数据集从未触发（Sparkov 0/959 卡、IEEE 2/6,083 卡、欺诈 1h 最大 7 笔） | 已修复并验收（A+B：tx 权重 0.2、基础 bonus 10、transfer/ATM 保留 bonus 30；单测「burst 22 ≤ large 32」+ Sparkov 复跑盲信号不再主导） | §3.7 |
+| F9 | Sparkov 70.3% 召回实由 large_amount 贡献，报告口径误导 | 已修正（§3.4 归因注记 + §3.7 更正） | §3.4/§3.7 |
+| F10 | payee_concentration 真实分布 0% 触发，受控实验 100% 系合成种子伪证 | 已修复并验收（A：阈值相对化 ≥max(2, 主体日常频次×2)，无基线回落绝对计数；Sparkov 复跑触发 37 例全欺诈，Lift 20.01x） | §3.7 |
+
+| F11 | LARGE_AMOUNT_COLD_MIN=50000 卡支付域死路径（五数据集金额 max 全 <5 万） | 已修复并验收（A：单笔 ≥个人额度 50% 触发冷启动，无额度兜底 10000；account 补 credit_limit 列；两路径单测参数化覆盖全绿） | §3.7 |
+
 | F12 | velocity 频次信号本质无效（per-card 个性化召回仅 6.9%） | 结论级：有效信号 = large_amount + 外部源 + fail-closed | §3.7 |
-| F13 | 合成数据分布与 IEEE 真实分布系统性偏离（阈值按合成校准） | 待修复 | §3.7 |
+| F13 | 合成数据分布与 IEEE 真实分布系统性偏离（阈值按合成校准） | 部分缓解（velocity 降权后合成依赖减弱、冷启动改相对额度线；分布重建另立 F13） | §3.7 |
 | F14 | credit_score_mock 均匀 480-850 vs UCI 真实偏态取值域不对齐 | 已记录 | §3.7 |
 | F15 | IEEE 粗粒度设备指纹无判别力（1.00x），须多字段组合（1.06x） | 已记录 | §3.6 A2c |
-| F16 | 探测脚本残留 _fetch_multi*.py / _probe_ieee*.py（仓库根目录，未跟踪） | 待清理 | git status |
+| F16 | 探测脚本残留 _fetch_multi*.py / _probe_ieee*.py（仓库根目录，未跟踪） | 已清理（2026-08-24 扫描仓库根与 scripts/ 无 _* 残留；同批清理 _f812_apply/_probe） | git status |
 | F17 | fetch_kaggle.py 等本轮改动未提交 | 待入库确认 | git status |
 
-**新热配置键**（nacos_register.py 已播种）：`br-large-amount-p95-ratio`(3) / `br-large-amount-cold-min`(50000) / `br-large-amount-bonus`(20) / `br-payee-conc-count`(5) / `br-payee-conc-amount`(1000) / `br-payee-conc-bonus`(20)
+**新热配置键**（nacos_register.py 已播种，THRESHOLDS 共 18 键）：`br-large-amount-p95-ratio`(3) / `br-large-amount-cold-min`(10000，无额度兜底，2026-08 校准) / `br-large-amount-bonus`(20) / `br-payee-conc-count`(5) / `br-payee-conc-amount`(1000) / `br-payee-conc-bonus`(20)；velocity：`br-14-velocity-bonus`(10，2026-08 校准) / 新增 `br-14-velocity-bonus-transfer`(30)
 
 ## 5. 测试
 
-- `test_aggregation.py`：def test_ 27 → **28 例**（+1：强外部信号强制调查闸门；与 test_br05_high_freq 合计 pytest 收集 41 例；此前批次累计 +9 已含新信号/加分/相对阈值/冷启动/样本门槛/显式欺诈 fail-closed）
+- `test_aggregation.py`：def test_ 28 → **33 例**（2026-08 F8-F12 校准批次 +5：velocity 通道分流/热通道加分优先级/payee 相对化参数化/额度线参数化/F8 验收单元「velocity 贡献 ≤ large_amount」；与 test_br05_high_freq 4 例合计 37，AA-SK-01 frontmatter test-cases 与 test_skill_loader 断言三消费方同源）
+
 - 纯函数层全绿；`_run` 接线需活栈集成验证（P0-2）
 
 ## 6. 诚实边界（已部分闭合）

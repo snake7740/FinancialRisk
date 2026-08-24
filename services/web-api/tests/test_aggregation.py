@@ -10,7 +10,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.skills.aggregation import (
-    AUTO_AMOUNT_MAX, AUTO_SCORE_MAX, SOURCE_WEIGHTS, VELOCITY_BONUS, ZERO_VELOCITY,
+    AUTO_AMOUNT_MAX, AUTO_SCORE_MAX, LARGE_AMOUNT_COLD_MIN, LARGE_AMOUNT_LIMIT_RATIO,
+    PAYEE_CONC_FLOOR, PAYEE_CONC_REL_RATIO, SOURCE_WEIGHTS, VELOCITY_BONUS,
+    VELOCITY_BONUS_HOT, VELOCITY_HOT_CHANNELS, ZERO_VELOCITY,
     baseline_deviation, build_large_amount_signal, build_payee_conc_signal,
     build_tx_signal, compute_velocity, dedupe_signals, explicit_fraud_alert,
     normalize_complaints, normalize_credit_report, normalize_sentiment,
@@ -54,7 +56,8 @@ def test_compute_velocity_outside_24h_ignored():
     (55, 55, VELOCITY_BONUS),   # 高频簇（演示档单账户峰值 55 笔）
 ])
 def test_velocity_bonus_thresholds(c1, c24, expected):
-    """BA-BR-14：1h≥10 笔或 24h≥50 笔 +30 分（Right-BICEP 边界全覆盖）"""
+    """BA-BR-14：1h≥t1h 笔或 24h≥t24h 笔 +bonus 分（2026-08 校准基础 10；Right-BICEP 边界全覆盖）"""
+
     v = {"velocity_1h": {"count": c1, "amount": 0.0},
          "velocity_24h": {"count": c24, "amount": 0.0}}
     assert velocity_bonus(v) == expected
@@ -141,7 +144,7 @@ def test_dedupe_keeps_different_hours_and_types():
     assert len(dedupe_signals(sigs)) == 3
 
 
-# ---------- 加权评分（AA-SK-01 步骤 5，权重 tx0.4/credit0.2/complaint0.25/sentiment0.15） ----------
+# ---------- 加权评分（AA-SK-01 步骤 5，权重 tx0.2/credit0.2/complaint0.25/sentiment0.15，F8 校准） ----------
 
 def test_score_weights_exact():
     sigs = [_sig("complaint", "complaint_deny_transaction", 0.9, NOW)]  # 0.9×0.25×100=22.5→23
@@ -149,7 +152,7 @@ def test_score_weights_exact():
 
 
 def test_score_includes_velocity_bonus():
-    """SC-11：同等信号下，velocity 突破场景分数高出至少 30"""
+    """SC-11：同等信号下，velocity 突破场景分数高出至少 VELOCITY_BONUS（校准后符号断言）"""
     sigs = [_sig("tx", "tx_velocity_burst", 0.6, NOW)]
     hot = {"velocity_1h": {"count": 12, "amount": 600.0},
            "velocity_24h": {"count": 12, "amount": 600.0}}
@@ -187,9 +190,14 @@ def test_triage_routes(score, amount, n_signals, route):
 def test_triage_thresholds_traceable():
     """阈值与 BA-BR-01 可追溯对账"""
     assert AUTO_SCORE_MAX == 40 and AUTO_AMOUNT_MAX == 5000
-    assert VELOCITY_BONUS == 30
-    assert SOURCE_WEIGHTS == {"tx": 0.4, "credit": 0.2, "complaint": 0.25, "sentiment": 0.15,
-                              "internal": 0.25}   # BA-BR-05 高频异常追加源
+    assert VELOCITY_BONUS == 10                       # 2026-08 F8 校准：30→10
+    assert VELOCITY_BONUS_HOT == 30                   # transfer/ATM 热通道保留原加分（F8 B）
+    assert VELOCITY_HOT_CHANNELS == ("transfer", "ATM")
+    assert LARGE_AMOUNT_COLD_MIN == 10000             # F11：无额度兜底（50000 卡支付域死路径）
+    assert LARGE_AMOUNT_LIMIT_RATIO == 0.5            # F11 A：单笔 ≥额度 50%
+    assert PAYEE_CONC_FLOOR == 2 and PAYEE_CONC_REL_RATIO == 2.0  # F10 A 相对化
+    assert SOURCE_WEIGHTS == {"tx": 0.2, "credit": 0.2, "complaint": 0.25, "sentiment": 0.15,
+                              "internal": 0.25}   # BA-BR-05 高频异常追加源（F8：tx 0.4→0.2）
 
 
 # ---------- 独立评估补强：大额/收款方集中信号（2026-08 闭合环修复，scripts/independent_eval.py 实证） ----------
@@ -216,9 +224,9 @@ def test_large_amount_signal_relative_to_baseline():
 
 
 def test_large_amount_signal_cold_start_high_floor():
-    """冷启动（无基线）只用高安全下限：小/中额不触发，≥5 万才触发"""
+    """冷启动无额度绝对兜底（F11 校准 10000）：兜底线下不触发，≥1 万触发"""
     assert build_large_amount_signal("C", [{"amount": 9999.0, "ts": NOW}], None, REASON, NOW) is None
-    sig = build_large_amount_signal("C", [{"amount": 60000.0, "ts": NOW}], None, REASON, NOW)
+    sig = build_large_amount_signal("C", [{"amount": 10000.0, "ts": NOW}], None, REASON, NOW)
     assert sig is not None
 
 
@@ -282,12 +290,71 @@ def test_strong_external_signal_forces_investigate():
     assert route2 == "auto_release"
 
 
-def test_score_signals_new_evidence_bonuses_push_over_auto_line():
-    """独立评估发现：纯 tx 证据（权重 0.4）封顶 40 分、低于自动放行线 40 →
-    大额/收款方集中证据加分使强证据入调查（修复漏检，召回 40%→96.6% 实证）"""
+def test_score_signals_new_evidence_bonuses_calibrated():
+    """独立评估发现：纯 tx 证据旧权重 0.4 封顶 40 分 → 大额/收款方加分使强证据入调查。
+    2026-08 F8 校准（tx 0.4→0.2）后单证据分降至自动线下：降权防 tx 源盲信号主导，
+    漏检缺口由 fail-closed 闸门（F5 显式欺诈/F7 强外部信号）与热通道加分兜底"""
     baseline = {"ewma_amount": 200.0, "p95_amount": 800.0, "hour_histogram": [0] * 24, "tx_count": 60}
     large = build_large_amount_signal("C", [{"amount": 3000.0, "ts": NOW}], baseline, REASON, NOW)
     assert large is not None
-    assert score_signals([large], ZERO_VELOCITY) >= AUTO_SCORE_MAX
+    assert score_signals([large], ZERO_VELOCITY) == 32   # conf round(0.625,2)=0.62→12.4 + bonus 20
+
     pc = build_payee_conc_signal("C", {"payee": "M1", "cnt": 8, "total": 1600.0}, REASON, NOW)
-    assert score_signals([pc], ZERO_VELOCITY) >= AUTO_SCORE_MAX
+    assert score_signals([pc], ZERO_VELOCITY) == 38      # conf 0.9×0.2×100=18 + bonus 20
+
+# ---------- 2026-08 真实数据校准（F8/F10/F11）：通道分流 / 相对化 / 额度线 ----------
+
+def test_compute_velocity_channel_filter():
+    """F8 B：channels 收窄统计——仅 transfer/ATM 计入，CNP/POS 排除"""
+    txs = ([{"amount": 50.0, "ts": NOW - timedelta(minutes=5), "channel": "transfer"}] * 11
+           + [{"amount": 50.0, "ts": NOW - timedelta(minutes=5), "channel": "CNP"}] * 12)
+    hot = compute_velocity(txs, NOW, channels=VELOCITY_HOT_CHANNELS)
+    assert hot["velocity_1h"]["count"] == 11
+    assert compute_velocity(txs, NOW)["velocity_1h"]["count"] == 23  # 全通道口径不变（DA-T-04 契约）
+
+def test_velocity_bonus_hot_channel_priority():
+    """F8 B：热通道命中 → 30（保留原口径）；仅基础命中 → 10（校准降权）"""
+    hot = {"velocity_1h": {"count": 12, "amount": 0.0}, "velocity_24h": {"count": 12, "amount": 0.0}}
+    cold = {"velocity_1h": {"count": 2, "amount": 0.0}, "velocity_24h": {"count": 2, "amount": 0.0}}
+    assert velocity_bonus(hot, hot_velocity=hot) == VELOCITY_BONUS_HOT
+    assert velocity_bonus(hot, hot_velocity=cold) == VELOCITY_BONUS
+    assert velocity_bonus(cold, hot_velocity=cold) == 0
+
+@pytest.mark.parametrize("daily_freq,cnt,hit", [
+    (0.5, 2, True),    # 相对阈值 max(2, 0.5×2)=2 → Sparkov 最大 2 笔可触发（F10 验收）
+    (0.5, 1, False),
+    (3.0, 5, False),   # 相对阈值 max(2, 6)=6 → 5 笔不触发（高频主体口径收紧）
+    (3.0, 6, True),
+    (None, 5, True),   # 无基线回落绝对计数 5
+    (None, 4, False),
+])
+def test_payee_conc_relative_threshold(daily_freq, cnt, hit):
+    """F10 A：收款方集中阈值相对化 ≥max(2, 日常频次×2)，无基线回落绝对计数"""
+    payee_top = {"payee": "M1", "cnt": cnt, "total": 1600.0}
+    sig = build_payee_conc_signal("C", payee_top, REASON, NOW, daily_freq=daily_freq)
+    assert (sig is not None) is hit
+
+@pytest.mark.parametrize("amount,credit_limit,hit", [
+    (10000.0, 20000.0, True),   # 单笔 == 额度 50% → 触发（F11 验收：≥额度 50%）
+    (9999.0, 20000.0, False),
+    (6000.0, None, False),      # 无额度回落绝对 10000
+    (10000.0, None, True),
+    (5000.0, 8000.0, True),     # 低额度主体：5000 ≥ 8000×0.5
+])
+def test_large_amount_credit_limit_line(amount, credit_limit, hit):
+    """F11 A：冷启动相对额度线 单笔 ≥credit_limit×0.5；无额度回落绝对 10000"""
+    sig = build_large_amount_signal("C", [{"amount": amount, "ts": NOW}], None, REASON, NOW,
+                                    credit_limit=credit_limit)
+    assert (sig is not None) is hit
+
+def test_velocity_not_dominant_over_large_amount():
+    """F8 验收单元：velocity 贡献 ≤ large_amount 贡献（评分不再被失明信号主导）
+    ——velocity burst（12 笔 CNP）22 分 ≤ 大额偏离 32 分；热通道保留高加分为设计"""
+
+    v = {"velocity_1h": {"count": 12, "amount": 600.0}, "velocity_24h": {"count": 12, "amount": 600.0}}
+    burst = build_tx_signal("C", v, REASON, NOW)
+    baseline = {"ewma_amount": 200.0, "p95_amount": 800.0, "hour_histogram": [0] * 24, "tx_count": 60}
+    large = build_large_amount_signal("C", [{"amount": 3000.0, "ts": NOW}], baseline, REASON, NOW)
+    assert burst is not None and large is not None
+    assert score_signals([burst], v) <= score_signals([large], ZERO_VELOCITY)
+

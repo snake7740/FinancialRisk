@@ -21,10 +21,11 @@ from app.skills.aggregation import (
     build_tx_signal, compute_velocity, score_signals, triage,
     baseline_deviation, baseline_bonus, AUTO_SCORE_MAX,
     build_large_amount_signal, build_payee_conc_signal,
-    LARGE_AMOUNT_P95_RATIO, LARGE_AMOUNT_BONUS,
+    LARGE_AMOUNT_P95_RATIO, LARGE_AMOUNT_BONUS, BASELINE_WINDOW_DAYS,
 )
 
 random.seed(42)
+
 NOW = datetime.now(timezone.utc)
 
 
@@ -75,6 +76,11 @@ def score_subject(txs: list[dict], baseline=None) -> dict:
     large = build_large_amount_signal("CASE", txs, baseline, "independent-eval", NOW, p95_ratio=_ratio)
     if large:
         signals.append(large)
+    # F10 A：日常频次基线（等价 _run：基线窗口笔数/天数）→ payee 相对化阈值输入
+    daily_freq = (
+        float(baseline["tx_count"]) / BASELINE_WINDOW_DAYS
+        if baseline and baseline.get("tx_count") else None
+    )
     # 收款方集中：从流水按 merchant 聚合（等价 _fetch_payee_concentration）
     from collections import Counter
     cnt = Counter()
@@ -88,7 +94,7 @@ def score_subject(txs: list[dict], baseline=None) -> dict:
         payee_top = {"payee": m, "cnt": c, "total": total[m]}
     else:
         payee_top = None
-    pc = build_payee_conc_signal("CASE", payee_top, "independent-eval", NOW)
+    pc = build_payee_conc_signal("CASE", payee_top, "independent-eval", NOW, daily_freq=daily_freq)
     if pc:
         signals.append(pc)
     _lb = TUNE["large_bonus"] if TUNE["large_bonus"] is not None else LARGE_AMOUNT_BONUS
@@ -291,11 +297,15 @@ def run_sparkov_full(train_csv: str, test_csv: str, card_limit: int = 0) -> None
                 amts = sorted(t["amount"] for t in base_txs)
                 bl = {"ewma_amount": sum(amts) / len(amts),
                       "p95_amount": amts[int(len(amts) * 0.95)],
-                      "hour_histogram": [0] * 24, "tx_count": len(amts)}
+                      "hour_histogram": [0] * 24,
+                      # F10 保真：daily_freq 须按 30 天基线窗口笔数（等价 _refresh_baseline），
+                      # p95 保留全历史口径与校准前基线可比
+                      "tx_count": sum(1 for t in base_txs if t["ts"] >= now - 30 * 86400)}
+
             ccase = [{"amount": t["amount"], "merchant": t["merchant"],
                       "ts": NOW - timedelta(seconds=now - t["ts"])} for t in case_txs]
             r = score_subject(ccase, bl)
-            rows.append((txn["fraud"], r["route"], r["score"]))
+            rows.append((txn["fraud"], r["route"], r["score"], r["signals"]))
     if not rows:
         print("无有效交易")
         return
@@ -307,7 +317,19 @@ def run_sparkov_full(train_csv: str, test_csv: str, card_limit: int = 0) -> None
     af = sum(1 for f, _ in alerted if f)
     caught = sum(1 for f, r, *_ in rows if f and r == "investigate")
     nf = sum(1 for f, *_ in rows if f)
+    _sig_cnt: dict = {}
+    for _, _, _, _ss in rows:
+        for _st in _ss:
+            _sig_cnt[_st] = _sig_cnt.get(_st, 0) + 1
+    print("信号触发分布: " + ", ".join(f"{k}×{v}" for k, v in sorted(_sig_cnt.items())))
+    _pc = [(f, r) for f, r, _, _ss in rows if "payee_concentration" in _ss]
+    if _pc:
+        _pcf = sum(1 for f, r in _pc if f)
+        _pci = sum(1 for f, r in _pc if r == "investigate")
+        print(f"payee 信号案件: {len(_pc)}（转调查 {_pci}），其中欺诈 {_pcf} = {_pcf/len(_pc):.1%}（基础率 {base:.1%}，Lift {_pcf/len(_pc)/base:.2f}x）")
+
     print(f"案件数: {len(rows)}，告警: {len(alerted)}（{len(alerted)/len(rows):.1%}）")
+
     print(f"欺诈精度: {af}/{len(alerted)} = {af/len(alerted):.1%}（基础率 {base:.1%}，Lift {af/len(alerted)/base:.2f}x）")
     print(f"欺诈召回: {caught}/{nf} = {caught/nf:.1%}")
     print(f"正常误报: {sum(1 for f, r, *_ in rows if not f and r=='investigate')}/"

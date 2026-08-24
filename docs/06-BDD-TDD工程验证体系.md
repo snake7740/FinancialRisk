@@ -21,7 +21,11 @@
 
 场景编号 `SC-x`，每个场景映射业务规则（BA-BR）、不变量（DA-INV）与闭环要素（AA-CL）。Feature 标题即业务能力。
 
-### SC-01 低风险事件自动放行
+### SC-01 低风险事件自动放行\n
+> **装配口径注记（2026-08）**：A2 多源实证引入 `strong_external_signal` fail-closed 闸门后，
+> 投诉否认/征信高危属直接欺诈证据必转调查——SC-01 集成装配（test_pipeline/test_scenario_matrix）
+> 以弱舆情信号维持低风险档（11 分 <40），场景语义（低风险小额自动放行）不变。
+
 
 ```gherkin
 Feature: BA-CAP-05 风控处置-低风险自动通道
@@ -168,6 +172,10 @@ Feature: BA-BR-14 信号频次统计特征
 
 映射：BA-BR-14，AA-SK-01，DA-T-04 velocity_json。
 
+> **校准注记（2026-08，F8/F12 真实数据实证）**：velocity 特征的计算与填充契约不变，但其评分贡献经真实卡欺诈分布
+> （Sparkov/IEEE）反查后降权：tx 源权重 0.2、基础 bonus 10，仅 transfer/ATM 高频通道保留 bonus 30
+> （CNP/POS 频次无区分力）——「参与评分」语义保留，「主导地位」不再成立（见 [independent-eval §3.7](./reports/independent-eval.md)）。
+
 ### SC-12 自适应基线捕获渐进盗用
 
 ```gherkin
@@ -267,7 +275,7 @@ Feature: BA-BR-22 环失败归宿与人工门
 Scenario: SC-19 重试耗尽驻车且环不得自清
     Given 聚合环重试耗尽（累计达 DLQ 上限）
     Then 驻车 processing_deadletter + E-WORKER-DLQ 告知，轮询候选排除（不再无限重试）
-    When agent 或越权角色调 /api/deadletter/{case_id}/retry
+    When agent 或越权角色调 /api/v1/deadletter/{case_id}/retry
     Then 409 E-HUMAN-ONLY / 403 E-FORBIDDEN-ROLE 拒绝
     When 风控值班员复位
     Then attempts 清零放行，resolved_by=human:*（环记录只增不删）
@@ -312,7 +320,7 @@ Scenario: SC-21 复盘四段结构化且发布即可检索命中
 Feature: BA-BR-23 问答引用守护
 Scenario: SC-22 命中即引用、未命中声明无先例、非人工拒绝
     Given 已发布知识条目（含案例分析）
-    When 人工角色经 /api/kb/ask 问同类问题
+    When 人工角色经 /api/v1/kb/ask 问同类问题
     Then 回答 grounded=true 且 citations 含 doc_id（不虚构引用）
     When 问无关联问题
     Then grounded=false 且显式声明“无先例”
@@ -320,7 +328,7 @@ Scenario: SC-22 命中即引用、未命中声明无先例、非人工拒绝
     Then 403 E-FORBIDDEN-ROLE（问答可追责到人）且问答留痕 kb.ask
 ```
 
-映射：BA-BR-23，DA-KB-01，app/api/kb.py /api/kb/ask + knowledge.py ask_kb × AA-AG-06（test_scenario_matrix SC-22）。
+映射：BA-BR-23，DA-KB-01，app/api/kb.py /api/v1/kb/ask + knowledge.py ask_kb × AA-AG-06（test_scenario_matrix SC-22）。
 
 ### SC-23 企业资质外部源五维扩维（双轨集成，API-M-16）
 
@@ -360,7 +368,7 @@ Scenario: SC-24b 特征命中路径豁免 stat 源
 Feature: BA-BR-26 案件优先级队列治理
 Scenario: SC-25 队列按风险分级而非立案时序排布且 aging 超期留痕
     Given 多案在办（含高分/低分/已归档案件）
-    When 主管取优先级队列（GET /api/cases/queue）
+    When 主管取优先级队列（GET /api/v1/cases/queue）
     Then 高分案置顶且逐案富化 priority_tier（high/mid/low，边界复用 BR-02/01）与 aging_hours/aging_breach（阈值 br-26-aging-hours 热配置）
     And 归档案件不入队（队列只呈现待办存量）
 ```
@@ -373,7 +381,7 @@ Scenario: SC-25 队列按风险分级而非立案时序排布且 aging 超期留
 Feature: BA-BR-27 案件叙事生成治理
 Scenario: SC-26 叙事草稿全引用对齐且生成留痕
     Given 案件含风险信号与证据链
-    When 人工角色生成叙事（POST /api/cases/{id}/narrative）
+    When 人工角色生成叙事（POST /api/v1/cases/{id}/narrative）
     Then 五段叙事（概况/信号/证据/处置/审批）status=DRAFT，引用 token 全落素材全集（构造性无据论断不可产生）
     And 生成行为留痕 audit narrative.generated（track/段落/引用数可回放）
 Scenario: SC-26b 非人工角色拒绝
@@ -394,7 +402,7 @@ Scenario: SC-27 标准内关闭留痕可复算、超限转调查、复位人工�
     Then 降噪归档且 case.auto_closed 留痕带当时标准引用（signals/amount/config 源）可复算
     When 热配置收紧标准使金额超限
     Then 转调查不自动关闭（治理标准只收紧有通道）
-    When 值班员对归档案件复位（POST /api/cases/{id}/reopen，事由必填）
+    When 值班员对归档案件复位（POST /api/v1/cases/{id}/reopen，事由必填）
     Then ARCHIVED→MANUAL_REVIEW 且 CaseReopened 迁移留痕
     And 审批官越权 403 E-FORBIDDEN-ROLE；agent: 穿透至 human_only 守卫 409 E-HUMAN-ONLY（语义分层）
 ```

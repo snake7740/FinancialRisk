@@ -35,9 +35,13 @@ async def main(accounts: int, txs: int, rings: int):
         # 1. 账户
         hashes = [sha(f"acct-{i}") for i in range(accounts)]
         await conn.executemany(
-            """INSERT INTO account (account_hash, risk_level, list_flag, credit_score_mock)
-               VALUES ($1, 0, 'none', $2) ON CONFLICT (account_hash) DO NOTHING""",
-            [(h, rnd.randint(480, 850)) for h in hashes])
+            """INSERT INTO account (account_hash, risk_level, list_flag, credit_score_mock, credit_limit)
+               VALUES ($1, 0, 'none', $2, $3) ON CONFLICT (account_hash) DO NOTHING""",
+            # F11/F14：额度按 UCI LIMIT_BAL 近似偏态分布（1 万-100 万截断，中位 ~13 万）
+            [(h, rnd.randint(480, 850),
+              min(1000000, max(10000, int(rnd.lognormvariate(11.8, 0.7)))))
+             for h in hashes])
+
         print(f"accounts: {len(hashes)}")
 
         # 2. 欺诈团伙：共享设备指纹 + 收款账户 + 联系方式

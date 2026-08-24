@@ -31,6 +31,7 @@ import pytest
 from app.core.config_service import ConfigService
 from app.core.state_machine import CaseEvent
 from app.core.tracing import recent_spans
+from app.skills.aggregation import VELOCITY_BONUS
 from app.skills.disposition import scan_pending_escalations
 from app.skills.knowledge import publish_and_index, search_kb
 from conftest import FakeExternal, MCP_EXTERNAL_URL
@@ -77,6 +78,10 @@ async def test_matrix_sc01_auto_release(aggregation, app_pool):
     svc, repo, pub = aggregation
     subject = await _subject()
     await _seed_tx(app_pool, subject, amount=800.0)
+    # A2 fail-closed 闸门口径：投诉否认必转调查，故隔离投诉以弱舆情兜底（11 分）保自动放行档
+    svc.external = FakeExternal(complaint_items=0,
+                                sentiment_hits=[{"title": "一般投诉", "sentiment": "negative",
+                                                 "confidence": 0.7}])
     result = await svc.run((await repo.register(subject, risk_score=50,
                                                  source_type="TEST"))["case_id"]
                            if False else (reg := await repo.register(subject, risk_score=50,
@@ -277,7 +282,7 @@ async def test_matrix_sc11_velocity_feature(aggregation, app_pool):
     reg = await repo.register(subject, risk_score=50, source_type="TEST")
     result = await svc.run(reg["case_id"])
     assert result["velocity"]["velocity_1h"]["count"] == 12
-    assert result["risk_score"] >= 30                            # BA-BR-14 加分已计入
+    assert result["risk_score"] >= VELOCITY_BONUS                # BA-BR-14 基础加分已计入（2026-08 F8 校准 30→10）
     tx_rows = [s for s in await repo.signals(reg["case_id"]) if s["source"] == "tx"]
     assert len(tx_rows) == 1 and tx_rows[0]["velocity_json"] is not None
 
@@ -501,14 +506,14 @@ async def test_matrix_sc19_dlq_park_and_human_gate(pool, case_repo, api_client):
     d = await deadletter_record(pool, cid, "aggregation", RuntimeError("SC-19"), 9)
     assert d["parked"] is True                                   # 失败归宿驻车而非静默丢弃
 
-    r = api_client.post(f"/api/deadletter/{cid}/retry",
+    r = api_client.post(f"/api/v1/deadletter/{cid}/retry",
                         headers={"X-Operator": "agent:AA-AG-04"})
     assert r.status_code == 409                                  # 环不得自清失败归宿
     assert r.json()["detail"]["code"] == "E-HUMAN-ONLY"
-    r = api_client.post(f"/api/deadletter/{cid}/retry",
+    r = api_client.post(f"/api/v1/deadletter/{cid}/retry",
                         headers={"X-Operator": urllib.parse.quote("合规审计员")})
     assert r.status_code == 403                                  # 角色门：越权拒绝
-    r = api_client.post(f"/api/deadletter/{cid}/retry",
+    r = api_client.post(f"/api/v1/deadletter/{cid}/retry",
                         headers={"X-Operator": urllib.parse.quote("风控值班员")})
     assert r.status_code == 200 and r.json()["ok"] is True
     row = await pool.fetchrow(
@@ -572,7 +577,13 @@ async def test_matrix_sc21_structured_retrospective_retrievable(
     ver_svc = verification[0]
     subject = await _subject()
     await _seed_tx(app_pool, subject, n=12, amount=50.0)      # velocity 簇（信号主型锚点）
+    # 2026-08 F8 校准：tx 权重 0.4→0.2/bonus 30→10 后该簇评分 77→45，落入中风险段（40-69）
+    # 被 BA-BR-01 拒绝自动处置（冻结到不了审批门）——叠加三源外部信号垫回高风险档（74 分）保 SC-21 全链
+    agg_svc.external = FakeExternal(
+        credit_band="high", complaint_items=1,
+        sentiment_hits=[{"title": "负面舆情", "sentiment": "negative", "confidence": 0.9}])
     reg = await repo.register(subject, risk_score=50, source_type="TEST")
+
     case_id = reg["case_id"]
     await agg_svc.run(case_id)
     await _with_evidence(disp_svc, case_id)
@@ -610,7 +621,7 @@ async def test_matrix_sc22_kb_ask_grounded_and_human_gate(pool, verification,
         f"复盘摘要：{pattern}，夜间高频小额转出后集中清算。")
     await publish_and_index(pool, app["doc_id"], "human:风控策略管理员")
 
-    r = api_client.post("/api/kb/ask", json={"question": pattern},
+    r = api_client.post("/api/v1/kb/ask", json={"question": pattern},
                         headers={"X-Operator": urllib.parse.quote("风控值班员")})
     assert r.status_code == 200
     body = r.json()
@@ -618,13 +629,13 @@ async def test_matrix_sc22_kb_ask_grounded_and_human_gate(pool, verification,
     assert any(c["doc_id"] == app["doc_id"] for c in body["citations"])  # doc_id 引用
     assert app["doc_id"] in body["answer"]
 
-    r = api_client.post("/api/kb/ask",
+    r = api_client.post("/api/v1/kb/ask",
                         json={"question": f"完全无关问题-{uuid.uuid4().hex[:12]}"},
                         headers={"X-Operator": urllib.parse.quote("合规审计员")})
     assert r.status_code == 200 and r.json()["grounded"] is False
     assert "无先例" in r.json()["answer"]                       # 未命中显式声明，不虚构
 
-    r = api_client.post("/api/kb/ask", json={"question": pattern},
+    r = api_client.post("/api/v1/kb/ask", json={"question": pattern},
                         headers={"X-Operator": "agent:AA-AG-04"})
     assert r.status_code == 403                                 # 人工角色门（BA-BR-23）
     assert r.json()["detail"]["code"] == "E-FORBIDDEN-ROLE"
@@ -731,7 +742,7 @@ async def test_matrix_sc25_priority_queue_risk_first(api_client, case_repo):
     await repo.transition(arc["case_id"], CaseEvent.NOISE_DISMISSED,
                           "agent:AA-AG-02", r["version"])
 
-    resp = api_client.get("/api/cases/queue?size=200")
+    resp = api_client.get("/api/v1/cases/queue?size=200")
     assert resp.status_code == 200
     body = resp.json()
     assert body["threshold_hours"] == 24              # br-26-aging-hours 种子缺省
@@ -762,7 +773,7 @@ async def test_matrix_sc26_narrative_citation_alignment(pool, app_pool, api_clie
         case_id, [{"claim": "SC-26 叙事素材证据", "source_ref": "AA-AG-03:sc26",
                    "confidence": 0.9}])
 
-    r = api_client.post(f"/api/cases/{case_id}/narrative",
+    r = api_client.post(f"/api/v1/cases/{case_id}/narrative",
                         headers={"X-Operator": urllib.parse.quote("风控值班员")})
     assert r.status_code == 200
     body = r.json()
@@ -774,7 +785,7 @@ async def test_matrix_sc26_narrative_citation_alignment(pool, app_pool, api_clie
         "SELECT count(*) FROM audit_log WHERE target=$1 AND action='narrative.generated'",
         case_id) >= 1                                 # 生成行为留痕可追责
 
-    r = api_client.post(f"/api/cases/{case_id}/narrative",
+    r = api_client.post(f"/api/v1/cases/{case_id}/narrative",
                         headers={"X-Operator": "agent:AA-AG-04"})
     assert r.status_code == 403 and r.json()["detail"]["code"] == "E-FORBIDDEN-ROLE"
 
@@ -819,13 +830,13 @@ async def test_matrix_sc27_governed_auto_close_and_reopen(pool, api_client,
 
     # 3) 复位通道：值班员 → MANUAL_REVIEW；审批官 403；agent 409（语义分层）
     body = {"basis": "SC-27 误关补救复位验证"}
-    r = api_client.post(f"/api/cases/{reg['case_id']}/reopen", json=body,
+    r = api_client.post(f"/api/v1/cases/{reg['case_id']}/reopen", json=body,
                         headers={"X-Operator": urllib.parse.quote("风控审批官")})
     assert r.status_code == 403 and r.json()["detail"]["code"] == "E-FORBIDDEN-ROLE"
-    r = api_client.post(f"/api/cases/{reg['case_id']}/reopen", json=body,
+    r = api_client.post(f"/api/v1/cases/{reg['case_id']}/reopen", json=body,
                         headers={"X-Operator": "agent:AA-AG-02"})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "E-HUMAN-ONLY"
-    r = api_client.post(f"/api/cases/{reg['case_id']}/reopen", json=body,
+    r = api_client.post(f"/api/v1/cases/{reg['case_id']}/reopen", json=body,
                         headers={"X-Operator": urllib.parse.quote("风控值班员")})
     assert r.status_code == 200 and r.json()["status"] == "MANUAL_REVIEW"
     assert await pool.fetchval(
