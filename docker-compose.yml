@@ -189,9 +189,11 @@ services:
       TG_DELEGATE_INVESTIGATING_SECONDS: "900"   # R-46 方案甲：INVESTIGATING 滞留 15 分钟
                                  # 自动委托 AA-SK-02/03（代码缺省 0=OFF；900s > 全量 pytest
                                  # 8 分钟，同库测试零竞态）
+      TG_GRAPH_REFRESH_SECONDS: "60"    # NFR-G-01：图快照 mv_graph_edge 定时刷新（60s）——
+                                 # 运行中新增交易持续入图，团伙发现不再基于过期快照
     ports: ["127.0.0.1:8200:8000"]   # 仅回环（R-37）：对外入口收敛到 Higress/门户 nginx
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3)\" || exit 1"]
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health',timeout=3)\" || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 20

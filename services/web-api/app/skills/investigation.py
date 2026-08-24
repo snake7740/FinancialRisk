@@ -234,6 +234,15 @@ class InvestigationService:
         #    未命中/失败传空串，行为与既有基线一致（不阻断）
         sig_types = sorted({s.get("type", "") for s in sigs if s.get("type")})
         kb_hints = ""
+        # NFR-V-09 GraphRAG 打通：图社区上下文并入 kb_hints（复用上面 1b 已查的
+        # ring_nodes/edge_types，零额外查询）——团伙型手法上下文喂 LLM 规划/排序；
+        # 孤立主体（空社区）返回空串，与既有文本提示拼接，不阻断
+        from .knowledge import build_community_hints
+        try:
+            community_hint = build_community_hints(
+                case["subject_ref"], ring_nodes, edge_types)
+        except Exception:  # noqa: BLE001 —— 社区提示失败不阻断（空段）
+            community_hint = ""
         if sig_types:
             try:
                 pre_hits = await search_kb(
@@ -243,6 +252,8 @@ class InvestigationService:
                     for h in pre_hits[:3])
             except Exception:  # noqa: BLE001 —— KB 预检失败不阻断规划（空提示）
                 kb_hints = ""
+        if community_hint:
+            kb_hints = (kb_hints + "; " + community_hint) if kb_hints else community_hint
         plan = await planner_mod.make_plan(
             sigs, edge_types, kb_hints=kb_hints, client=self.llm_client)
         # stat 建议线取样（BA-BR-25）：金额序列供 execute_plan 的 stat 分支；

@@ -106,6 +106,61 @@ def test_worker_enabled_default_off(monkeypatch):
         assert worker_enabled() is expected, val
 
 
+# ---------- NFR-G-01：图快照自动刷新 ----------
+
+class FakeRefreshPool:
+    """图刷新替身池：execute 记录 REFRESH 调用；fetchrow 返回健康指标；
+    sys_config 写入计数（NFR-G-06）"""
+
+    def __init__(self):
+        self.refreshes = 0
+        self.config_writes = 0
+
+    async def fetch(self, query, *args):
+        return []
+
+    async def fetchrow(self, query, *args):
+        return {"edge_count": 12, "node_count": 8}
+
+    async def execute(self, query, *args):
+        if "REFRESH MATERIALIZED VIEW mv_graph_edge" in query:
+            self.refreshes += 1
+        if "sys_config" in query:
+            self.config_writes += 1
+        return "REFRESH 1"
+
+
+async def test_graph_snapshot_refresh_enabled(monkeypatch):
+    """NFR-G-01：TG_GRAPH_REFRESH_SECONDS>0 时 worker 环内定时刷新图快照
+    （运行中新增交易持续入图，团伙发现不再基于过期快照）"""
+    monkeypatch.setenv("TG_GRAPH_REFRESH_SECONDS", "1")
+    import importlib
+    import app.core.event_worker as ew
+    ew = importlib.reload(ew)
+    pool = FakeRefreshPool()
+    w = ew.EventWorker(pool, FakeAggregation(), SingleFlight())
+    await w.start()
+    await asyncio.sleep(2.5)   # 覆盖 1s 周期 + 轮询间隙
+    await w.stop()
+    assert pool.refreshes >= 1, "图快照应在周期内至少刷新一次（NFR-G-01）"
+    # NFR-G-06：刷新后健康指标（edge/node）落 sys_config（观测面板/陈旧告警数据源）
+    assert pool.config_writes >= 2, "图健康指标应写入 sys_config（NFR-G-06）"
+
+
+async def test_graph_snapshot_refresh_disabled(monkeypatch):
+    """NFR-G-01：TG_GRAPH_REFRESH_SECONDS=0（缺省）不刷新——测试环境零干扰"""
+    monkeypatch.setenv("TG_GRAPH_REFRESH_SECONDS", "0")
+    import importlib
+    import app.core.event_worker as ew
+    ew = importlib.reload(ew)
+    pool = FakeRefreshPool()
+    w = ew.EventWorker(pool, FakeAggregation(), SingleFlight())
+    await w.start()
+    await asyncio.sleep(0.6)
+    await w.stop()
+    assert pool.refreshes == 0, "开关关闭时不得刷新图快照"
+
+
 # ---------- R-46 方案甲：INVESTIGATING 超时自动委托 ----------
 
 class FakeDelegatePool:

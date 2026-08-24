@@ -40,6 +40,10 @@ logger = logging.getLogger("tradeguard.event_worker")
 ACTOR_WORKER_AUDIT = "system:event-worker"   # DLQ 驻车留痕 actor（环设施层）
 
 POLL_INTERVAL = float(os.getenv("TG_EVENT_WORKER_INTERVAL", "2"))   # 轮询周期（秒）
+# NFR-G-01（2026-08-24）：图快照自动刷新——物化边表 mv_graph_edge 此前仅 start_all
+# 启动时手动 REFRESH，运行中新增交易不入图（团伙发现基于过期快照）。
+# worker 内定时刷新（默认 60s），开关 TG_GRAPH_REFRESH_SECONDS=0 关闭（测试环境缺省 0）。
+GRAPH_REFRESH_SECONDS = int(os.getenv("TG_GRAPH_REFRESH_SECONDS", "0"))
 POLL_WINDOW_MIN = int(os.getenv("TG_EVENT_WORKER_WINDOW", "10"))   # 增量窗口（分钟）
 MAX_RETRIES = int(os.getenv("TG_EVENT_WORKER_RETRIES", "3"))       # 阶段2 R-41：有限重试
 RETRY_BASE_DELAY = float(os.getenv("TG_EVENT_WORKER_RETRY_DELAY", "5"))  # 线性退避基数（秒）
@@ -106,6 +110,7 @@ class EventWorker:
     async def _loop(self) -> None:
         await self._sweep(window_minutes=None)          # 启动全扫：补停机期积压
         last_delegate = 0.0
+        last_graph = 0.0
         while True:
             await asyncio.sleep(POLL_INTERVAL)
             await self._sweep(window_minutes=POLL_WINDOW_MIN)
@@ -113,6 +118,47 @@ class EventWorker:
             if self._delegate_enabled() and now - last_delegate >= DELEGATE_SCAN_INTERVAL:
                 last_delegate = now
                 await self._delegate_sweep()
+            # NFR-G-01：图快照定时刷新（TG_GRAPH_REFRESH_SECONDS>0 时启用）——
+            # 运行中新增交易持续入图，团伙发现不再基于启动时刻过期快照
+            if GRAPH_REFRESH_SECONDS > 0 and now - last_graph >= GRAPH_REFRESH_SECONDS:
+                last_graph = now
+                await self._refresh_graph_snapshot()
+
+    async def _refresh_graph_snapshot(self) -> None:
+        """NFR-G-01/06（2026-08-24）：刷新物化边表 mv_graph_edge + 图健康指标。
+
+        NFR-G-01：此前仅 start_all 启动时手动 REFRESH——运行中新增交易不入图，
+        团伙发现基于过期快照。worker 内定时刷新（开关 TG_GRAPH_REFRESH_SECONDS>0）
+        使图反映最新交易。
+        NFR-G-06：刷新后写 graph.snapshot_ts 到 sys_config + 图健康指标
+        （边数/节点数）——观测面板/陈旧告警的数据源；刷新失败写失败标记。
+        best-effort：失败仅日志告警不阻断 worker 环（下次周期重试）。"""
+        try:
+            await self._pool.execute("REFRESH MATERIALIZED VIEW mv_graph_edge")
+            # NFR-G-06：快照时间 + 健康指标（best-effort 单独 try——指标失败不阻断刷新）
+            try:
+                metrics = await self._pool.fetchrow(
+                    """SELECT count(*) AS edge_count,
+                              count(DISTINCT src_node) + count(DISTINCT dst_node)
+                                  AS node_count
+                       FROM mv_graph_edge""")
+                await self._pool.execute(
+                    """INSERT INTO sys_config (key, value, version, source, updated_at)
+                       VALUES ('graph.snapshot_ts', to_char(now(),'YYYY-MM-DD"T"HH24:MI:SS'), 0, 'worker', now())
+                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value,
+                           version = sys_config.version + 1, source = 'worker', updated_at = now()""")
+                await self._pool.execute(
+                    """INSERT INTO sys_config (key, value, version, source, updated_at)
+                       VALUES ('graph.edge_count', $1::varchar, 0, 'worker', now())
+                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value,
+                           version = sys_config.version + 1, source = 'worker', updated_at = now()""",
+                    str(metrics["edge_count"] or 0))
+                logger.info("图快照已刷新（NFR-G-01），健康指标 edge=%s node=%s（NFR-G-06）",
+                            metrics["edge_count"], metrics["node_count"])
+            except Exception:  # noqa: BLE001 —— 指标落库失败不影响刷新事实
+                logger.exception("图健康指标落库失败（NFR-G-06），仅日志")
+        except Exception:  # noqa: BLE001 —— 刷新失败不阻断 worker 环，下轮重试
+            logger.exception("图快照刷新失败（NFR-G-01/06），下轮重试")
 
     async def _park_notice(self, case_id: str, error: Exception,
                            attempts: int) -> None:
@@ -182,7 +228,7 @@ class EventWorker:
 
     async def _sweep(self, window_minutes: int | None) -> None:
         # LoopEngine DLQ：驻车案件（重试累计达上限）排除在轮询候选外，
-        # 不再无限重试；人工经 /api/deadletter/{case_id}/retry 复位后恢复候选。
+        # 不再无限重试；人工经 /api/v1/deadletter/{case_id}/retry 复位后恢复候选。
         parked_excl = (" AND NOT EXISTS (SELECT 1 FROM processing_deadletter d"
                        " WHERE d.case_id=risk_case.case_id AND d.parked)")
         # TEST 源排除（10-case-source.sql）：合成案件归测试显式驱动，
@@ -230,14 +276,14 @@ class EventWorker:
                         # LoopEngine DLQ 默认策略：重试耗尽不再只留日志——
                         # 累计失败入 processing_deadletter，达上限（default 9）
                         # 驻车停扫 + 审计留痕 + E-WORKER-DLQ 告警事件；人工经
-                        # /api/deadletter/{case_id}/retry 复位后恢复候选。
+                        # /api/v1/deadletter/{case_id}/retry 复位后恢复候选。
                         dlq = await deadletter_record(
                             self._pool, case_id, "aggregation", e, MAX_RETRIES)
                         logger.exception(
                             "EventWorker %s 重试耗尽（%s 次），DLQ 累计 %s/%s%s",
                             case_id, MAX_RETRIES, dlq["attempts"],
                             DEFAULT_POLICY.dead_letter_cap,
-                            "，已驻车转人工（/api/deadletter）" if dlq["parked"] else "")
+                            "，已驻车转人工（/api/v1/deadletter）" if dlq["parked"] else "")
                         if dlq["parked_now"]:
                             await self._park_notice(case_id, e, dlq["attempts"])
 

@@ -63,10 +63,19 @@ def _load_dashscope_creds() -> tuple[str | None, str | None]:
 # 凭据经环境变量注入或 secrets/dashscope.env 加载，绝不落代码；未配置即 None → 降级 baseline。
 DASHSCOPE_API_KEY, DASHSCOPE_BASE_URL = _load_dashscope_creds()
 DASHSCOPE_EMBED_MODEL = os.getenv("DASHSCOPE_EMBED_MODEL", "text-embedding-v3")
+# NFR-V-04（2026-08-24）：检索阈值按 embedding 模式区分——哈希 0.22（既有校准）、
+# 语义 0.55（text-embedding-v3 同主题余弦实测 ≈0.84 / 异主题 ≈0.59，0.55 为分隔线）；
+# 降级（语义失败回哈希）时阈值自动跟随 embedder.threshold（不误召回）
+SIMILARITY_MIN_HASH = 0.22
+SIMILARITY_MIN_SEMANTIC = 0.55
 
 
 class HashEmbeddingProvider:
     """哈希版向量化（baseline）：EmbeddingProvider 端口实例（确定性、无外部依赖）"""
+
+    # NFR-V-04：哈希 embedding 检索阈值（search_kb 按此取 SIMILARITY_MIN）
+    threshold = SIMILARITY_MIN_HASH
+    active_threshold = SIMILARITY_MIN_HASH   # 实例级（search_kb 统一读取）
 
     async def embed(self, text: str) -> list[float]:
         from app.skills.knowledge import hash_embedding
@@ -155,14 +164,21 @@ class DashScopeEmbeddingProvider:
     ):
         self.client = client or LlmClient()
         self.fallback = fallback or HashEmbeddingProvider()
+        # NFR-V-04：当前实际生效的检索阈值（search_kb 读取）——初始按哈希
+        # （未确认 Key 可用前不误用语义阈值）；embed 时按实际向量源更新
+        self.active_threshold = SIMILARITY_MIN_HASH
 
     async def embed(self, text: str) -> list[float]:
         if not self.client.available:
+            self.active_threshold = SIMILARITY_MIN_HASH
             return await self.fallback.embed(text)
         try:
-            return await self.client.embed(text)
+            vec = await self.client.embed(text)
+            self.active_threshold = SIMILARITY_MIN_SEMANTIC
+            return vec
         except Exception:  # noqa: BLE001 —— 语义 embedding 失败降级哈希，不阻断检索
             logger.warning("DashScope embedding 失败，降级哈希")
+            self.active_threshold = SIMILARITY_MIN_HASH
             return await self.fallback.embed(text)
 
 

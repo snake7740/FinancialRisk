@@ -99,6 +99,46 @@ async def query_transactions(account_hash: str, hours: int = 24, limit: int = 10
         await conn.close()
 
 
+def community_detect(rows: list[dict[str, Any]], iterations: int = 60) -> dict[str, Any]:
+    """NFR-G-04（2026-08-24）：标签传播社区检测（Python 纯函数，调查线索）。
+
+    仅作调查线索（DA-INV-07 不变：图拓扑分不裁决）；输出最大社区规模/
+    社区数/前 3 社区成员数——补充星型/环/二部浓度之外的「全局社区」视角。
+    规模 ≤百节点（与 topology_stats 同界），O(iterations × edges)。"""
+    import random
+    adj: dict[str, set[str]] = {}
+    for e in rows:
+        s, d = str(e.get("src_node", "")).strip(), str(e.get("dst_node", "")).strip()
+        if not s or not d:
+            continue
+        adj.setdefault(s, set()).add(d)
+        adj.setdefault(d, set()).add(s)
+    if not adj:
+        return {"community_count": 0, "largest_size": 0, "top3": [], "degraded": False}
+    rng = random.Random(20260824)   # 确定性种子（可复现，非安全用途）
+    labels = {n: i for i, n in enumerate(sorted(adj))}
+    for _ in range(iterations):
+        nodes = sorted(adj)
+        rng.shuffle(nodes)
+        for n in nodes:
+            if not adj[n]:
+                continue
+            counts: dict[int, int] = {}
+            for nb in adj[n]:
+                counts[labels[nb]] = counts.get(labels[nb], 0) + 1
+            labels[n] = max(counts, key=counts.get)
+    sizes: dict[int, int] = {}
+    for n, lab in labels.items():
+        sizes[lab] = sizes.get(lab, 0) + 1
+    ranked = sorted(sizes.items(), key=lambda kv: kv[1], reverse=True)
+    return {
+        "community_count": len(ranked),
+        "largest_size": ranked[0][1] if ranked else 0,
+        "top3": [sz for _, sz in ranked[:3]],
+        "degraded": False,
+    }
+
+
 def _topology_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """B1 拓扑统计（BA-BR-16 / DA-INV-07，docs/14 US-E9）：星型密度/三角形环/
     SAME_DEVICE 二部集中度/嫌疑分。与 web-api investigation.topology_stats 同源算法；
@@ -158,6 +198,10 @@ async def query_related_graph(account_hash: str, hops: int = 2) -> str:
         try:
             stats = await asyncio.wait_for(
                 asyncio.to_thread(_topology_stats, edges), timeout=2.0)
+            # NFR-G-04：社区检测（标签传播）作为拓扑线索补充——仅研判不裁决（DA-INV-07）
+            community = await asyncio.wait_for(
+                asyncio.to_thread(community_detect, edges), timeout=1.0)
+            stats = dict(stats, community=community)
         except Exception:  # noqa: BLE001 —— 拓扑统计降级空统计，图查询不阻断
             stats = {"nodes": 0, "edges": 0, "star_density": 0.0, "cycle_count": 0,
                      "bipartite_concentration": 0.0, "suspicion": 0.0, "degraded": True}
